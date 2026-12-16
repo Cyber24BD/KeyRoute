@@ -151,13 +151,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		target := cand.Target(apiKey)
 
-		rateLimitWaits := 0
-		transientRetries := 0
+		counts := router.Counts{}
 
 		for {
 			attemptStart := time.Now()
 			attemptTotal++
 
+			var callErr error
+			var result *providers.ChatResult
 			if req.needs.Stream {
 				handle, streamErr := providers.StartChatStreamTimeout(r.Context(), target, req.raw, policy.AttemptTimeout)
 				if streamErr == nil {
@@ -166,82 +167,51 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 					s.finishStream(w, r, req, cand, handle, requestID, endpoint, attemptIndex, started)
 					return
 				}
-				// Classify and decide.
-				decision := policy.NextFailure(streamErr, rateLimitWaits, transientRetries)
-				lastErr = streamErr
-				lastStatus = statusFromErr(streamErr)
-				attemptIndex++
-				act := actionName(decision.Action)
-				if decision.Action == router.ActionFallback && pinSameModel {
-					act = "pinned_error"
-				}
-				waitStart := time.Now()
-				s.recordAttempt(requestID, attemptIndex, cand, "error", lastStatus, errorKind(streamErr), streamErr.Error(), act, decision.Wait.Milliseconds(), time.Since(attemptStart))
-
-				if decision.Action == router.ActionFallback {
-					s.notifyForFailure(streamErr, cand)
-					if pinSameModel {
-						lastErr = fmt.Errorf("manual retry pinned to %s/%s: %w", cand.Provider.Name, cand.Model.UpstreamModelID, streamErr)
-						break
-					}
-					break
-				}
-				if decision.Action == router.ActionWaitNetwork {
-					transientRetries++
-					if err := s.waitForNetwork(r.Context(), requestID); err != nil {
-						lastErr = err
-						lastStatus = http.StatusBadGateway
-						break
-					}
-					_ = waitStart
-					continue
-				}
-				// ActionRetrySameModel
-				if decision.Kind == providers.ErrRateLimit {
-					rateLimitWaits++
-				} else {
-					transientRetries++
-				}
-				if err := s.sleep(r.Context(), decision.Wait); err != nil {
-					// Client went away while waiting.
-					s.recordFailure(req, requestID, endpoint, attemptTotal, time.Since(started), 499, err)
+				callErr = streamErr
+			} else {
+				res, chatErr := providers.DoChatNonStreamTimeout(r.Context(), target, req.raw, policy.AttemptTimeout)
+				if chatErr == nil {
+					attemptIndex++
+					s.recordAttempt(requestID, attemptIndex, cand, "success", res.HTTPStatus, "", "", "success", 0, time.Since(attemptStart))
+					s.recordSuccess(req, cand, res.Usage, usage.CountResponseToolCalls(res.Body), requestID, endpoint, attemptIndex, time.Since(started), false)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("X-KeyRoute-Request-Id", requestID)
+					w.Header().Set("X-KeyRoute-Model", cand.Model.UpstreamModelID)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(res.Body)
 					return
 				}
-				continue
+				callErr = chatErr
+				result = res
 			}
-
-			result, chatErr := providers.DoChatNonStreamTimeout(r.Context(), target, req.raw, policy.AttemptTimeout)
-			if chatErr == nil {
-				attemptIndex++
-				s.recordAttempt(requestID, attemptIndex, cand, "success", result.HTTPStatus, "", "", "success", 0, time.Since(attemptStart))
-				s.recordSuccess(req, cand, result.Usage, usage.CountResponseToolCalls(result.Body), requestID, endpoint, attemptIndex, time.Since(started), false)
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-KeyRoute-Request-Id", requestID)
-				w.Header().Set("X-KeyRoute-Model", cand.Model.UpstreamModelID)
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(result.Body)
-				return
-			}
-			decision := policy.NextFailure(chatErr, rateLimitWaits, transientRetries)
-			lastErr = chatErr
-			lastStatus = statusFromErr(chatErr)
+			_ = result
+			decision := policy.NextFailureEx(callErr, counts)
+			lastErr = callErr
+			lastStatus = statusFromErr(callErr)
 			attemptIndex++
 			act := actionName(decision.Action)
 			if decision.Action == router.ActionFallback && pinSameModel {
 				act = "pinned_error"
 			}
-			s.recordAttempt(requestID, attemptIndex, cand, "error", lastStatus, errorKind(chatErr), chatErr.Error(), act, decision.Wait.Milliseconds(), time.Since(attemptStart))
+			if decision.AutoDisable {
+				act = "auto_disable"
+			}
+			s.recordAttempt(requestID, attemptIndex, cand, "error", lastStatus, errorKind(callErr), callErr.Error(), act, decision.Wait.Milliseconds(), time.Since(attemptStart))
 
 			if decision.Action == router.ActionFallback {
-				s.notifyForFailure(chatErr, cand)
+				if decision.AutoDisable {
+					s.autoDisableModel(cand, callErr)
+				} else {
+					s.notifyForFailure(callErr, cand)
+				}
 				if pinSameModel {
-					lastErr = fmt.Errorf("manual retry pinned to %s/%s: %w", cand.Provider.Name, cand.Model.UpstreamModelID, chatErr)
+					lastErr = fmt.Errorf("manual retry pinned to %s/%s: %w", cand.Provider.Name, cand.Model.UpstreamModelID, callErr)
 					break
 				}
 				break
 			}
 			if decision.Action == router.ActionWaitNetwork {
-				transientRetries++
+				counts.TransientRetries++
 				if err := s.waitForNetwork(r.Context(), requestID); err != nil {
 					lastErr = err
 					lastStatus = http.StatusBadGateway
@@ -250,10 +220,13 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			// ActionRetrySameModel
-			if decision.Kind == providers.ErrRateLimit {
-				rateLimitWaits++
-			} else {
-				transientRetries++
+			switch decision.Kind {
+			case providers.ErrRateLimit:
+				counts.RateLimitWaits++
+			case providers.ErrQuota:
+				counts.QuotaRetries++
+			default:
+				counts.TransientRetries++
 			}
 			if err := s.sleep(r.Context(), decision.Wait); err != nil {
 				s.recordFailure(req, requestID, endpoint, attemptTotal, time.Since(started), 499, err)
@@ -286,6 +259,33 @@ func actionName(a router.Action) string {
 	default:
 		return "fallback"
 	}
+}
+
+// autoDisableModel disables a model that stayed quota-exhausted after the retry
+// schedule, keeping its position, and records an alert.
+func (s *Server) autoDisableModel(cand router.Candidate, err error) {
+	if s.opts.Store == nil {
+		return
+	}
+	msg := ""
+	var ue *providers.UpstreamError
+	if errors.As(err, &ue) {
+		msg = ue.Message
+	} else if err != nil {
+		msg = err.Error()
+	}
+	_ = s.opts.Store.AutoDisableModel(cand.Model.ID, "quota: "+msg)
+	s.logger.Printf("model auto-disabled (quota): %s / %s", cand.Provider.Name, cand.Model.UpstreamModelID)
+	title := "Model auto-disabled: quota exhausted"
+	body := fmt.Sprintf("%s / %s failed quota retries and was disabled without changing its position. You can check it later from Models.", cand.Provider.Name, cand.Model.UpstreamModelID)
+	_ = s.opts.Store.InsertNotification(&store.Notification{
+		Kind:       "auto_disable",
+		Severity:   "error",
+		Title:      title,
+		Message:    body,
+		ProviderID: cand.Provider.ID,
+		ModelID:    cand.Model.ID,
+	})
 }
 
 func errorKind(err error) string {

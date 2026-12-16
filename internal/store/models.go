@@ -256,6 +256,8 @@ type Model struct {
 	Currency        string  `json:"currency"`
 	MetadataSource  string  `json:"metadataSource"`
 	ManualRetry     bool    `json:"manualRetry"`
+	AutoDisabledAt  string  `json:"autoDisabledAt"`
+	AutoDisableReason string `json:"autoDisableReason"`
 	CreatedAt       string  `json:"createdAt"`
 	UpdatedAt       string  `json:"updatedAt"`
 }
@@ -264,7 +266,7 @@ const modelSelect = `SELECT m.id, m.provider_id, COALESCE(p.name, ''), COALESCE(
 	m.upstream_model_id, m.display_name, m.enabled, m.sort_order,
 	m.supports_vision, m.supports_thinking, m.supports_tools, m.thinking_level,
 	m.context_limit, m.output_limit, m.input_price, m.output_price, m.cache_read_price, m.cache_write_price,
-	m.currency, m.metadata_source, m.manual_retry, m.created_at, m.updated_at
+	m.currency, m.metadata_source, m.manual_retry, m.auto_disabled_at, m.auto_disable_reason, m.created_at, m.updated_at
 FROM models m LEFT JOIN providers p ON p.id = m.provider_id`
 
 func scanModel(sc interface{ Scan(...any) error }) (Model, error) {
@@ -274,7 +276,7 @@ func scanModel(sc interface{ Scan(...any) error }) (Model, error) {
 		&m.UpstreamModelID, &m.DisplayName, &enabled, &m.SortOrder,
 		&vision, &thinking, &tools, &m.ThinkingLevel,
 		&m.ContextLimit, &m.OutputLimit, &m.InputPrice, &m.OutputPrice, &m.CacheReadPrice, &m.CacheWritePrice,
-		&m.Currency, &m.MetadataSource, &manualRetry, &m.CreatedAt, &m.UpdatedAt)
+		&m.Currency, &m.MetadataSource, &manualRetry, &m.AutoDisabledAt, &m.AutoDisableReason, &m.CreatedAt, &m.UpdatedAt)
 	m.Enabled = enabled != 0
 	m.SupportsVision = vision != 0
 	m.SupportsThinking = thinking != 0
@@ -337,12 +339,12 @@ func (s *Store) CreateModel(m *Model) error {
 		provider_id, upstream_model_id, display_name, enabled, sort_order,
 		supports_vision, supports_thinking, supports_tools, thinking_level,
 		context_limit, output_limit, input_price, output_price, cache_read_price, cache_write_price,
-		currency, metadata_source, manual_retry, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		currency, metadata_source, manual_retry, auto_disabled_at, auto_disable_reason, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ProviderID, m.UpstreamModelID, m.DisplayName, boolInt(m.Enabled), m.SortOrder,
 		boolInt(m.SupportsVision), boolInt(m.SupportsThinking), boolInt(m.SupportsTools), m.ThinkingLevel,
 		m.ContextLimit, m.OutputLimit, m.InputPrice, m.OutputPrice, m.CacheReadPrice, m.CacheWritePrice,
-		m.Currency, m.MetadataSource, boolInt(m.ManualRetry), ts, ts)
+		m.Currency, m.MetadataSource, boolInt(m.ManualRetry), m.AutoDisabledAt, m.AutoDisableReason, ts, ts)
 	if err != nil {
 		return err
 	}
@@ -378,20 +380,64 @@ func (s *Store) getModelByUpstream(providerID int64, upstreamID string) (Model, 
 	return m, err
 }
 
-// UpdateModel saves all editable model settings.
+// UpdateModel saves all editable model settings. Enabling a model clears any
+// auto-disable marker (the user is overriding the automatic state).
 func (s *Store) UpdateModel(m *Model) error {
+	if m.Enabled {
+		m.AutoDisabledAt = ""
+		m.AutoDisableReason = ""
+	}
 	m.UpdatedAt = now()
 	_, err := s.db.Exec(`UPDATE models SET
 		display_name=?, enabled=?, sort_order=?,
 		supports_vision=?, supports_thinking=?, supports_tools=?, thinking_level=?,
 		context_limit=?, output_limit=?, input_price=?, output_price=?, cache_read_price=?, cache_write_price=?,
-		currency=?, metadata_source=?, manual_retry=?, updated_at=?
+		currency=?, metadata_source=?, manual_retry=?, auto_disabled_at=?, auto_disable_reason=?, updated_at=?
 		WHERE id=?`,
 		m.DisplayName, boolInt(m.Enabled), m.SortOrder,
 		boolInt(m.SupportsVision), boolInt(m.SupportsThinking), boolInt(m.SupportsTools), m.ThinkingLevel,
 		m.ContextLimit, m.OutputLimit, m.InputPrice, m.OutputPrice, m.CacheReadPrice, m.CacheWritePrice,
-		m.Currency, m.MetadataSource, boolInt(m.ManualRetry), m.UpdatedAt, m.ID)
+		m.Currency, m.MetadataSource, boolInt(m.ManualRetry), m.AutoDisabledAt, m.AutoDisableReason, m.UpdatedAt, m.ID)
 	return err
+}
+
+// AutoDisableModel disables a model without altering its position/order and
+// records when and why it was disabled.
+func (s *Store) AutoDisableModel(id int64, reason string) error {
+	ts := now()
+	_, err := s.db.Exec(`UPDATE models SET enabled = 0, auto_disabled_at = ?, auto_disable_reason = ?, updated_at = ? WHERE id = ?`,
+		ts, reason, ts, id)
+	return err
+}
+
+// ReEnableModel re-enables a model and clears its auto-disable markers without
+// altering its position/order.
+func (s *Store) ReEnableModel(id int64) error {
+	ts := now()
+	_, err := s.db.Exec(`UPDATE models SET enabled = 1, auto_disabled_at = '', auto_disable_reason = '', updated_at = ? WHERE id = ?`,
+		ts, id)
+	return err
+}
+
+// AutoDisabledModels returns models that were automatically disabled because
+// of quota/billing exhaustion, ordered by auto-disabled time (oldest first).
+func (s *Store) AutoDisabledModels() ([]Model, error) {
+	rows, err := s.db.Query(modelSelect+`
+		WHERE m.auto_disabled_at != ''
+		ORDER BY m.auto_disabled_at ASC, m.id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Model
+	for rows.Next() {
+		m, err := scanModel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 // DeleteModel removes a model row.

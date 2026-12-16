@@ -204,6 +204,8 @@
                               <span class="chip-warn">wait network</span>
                             {:else if a.action === "pinned_error"}
                               <span class="chip-bad">pinned</span>
+                            {:else if a.action === "auto_disable"}
+                              <span class="chip-bad">auto-disabled</span>
                             {:else if a.action === "fallback"}
                               <span class="chip-neutral">fallback</span>
                             {:else}

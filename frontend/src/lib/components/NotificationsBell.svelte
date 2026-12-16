@@ -72,6 +72,7 @@
   function iconFor(kind: string) {
     switch (kind) {
       case "quota": return Wallet;
+      case "auto_disable": return ShieldAlert;
       case "auth": return ShieldAlert;
       case "slow": return Clock;
       case "network": return WifiOff;

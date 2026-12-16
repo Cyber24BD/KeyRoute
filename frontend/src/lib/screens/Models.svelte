@@ -6,8 +6,9 @@
   import Modal from "../components/Modal.svelte";
   import {
     RefreshCw, Search, Eye, Brain, Wrench, Settings2, Trash2, Route, Check,
-    Layers, Sparkles, CornerDownLeft,
+    Layers, Sparkles, CornerDownLeft, Clock, ShieldAlert, CircleCheck, CircleX, LoaderCircle, RotateCcw,
   } from "lucide-svelte";
+  import { type ModelHealthResult } from "../../../bindings/keyroute/models";
   import { errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
@@ -21,6 +22,85 @@
   let posEditingId = $state<number | null>(null);
   let posInput = $state("");
   let moving = $state(false);
+  let now = $state(Date.now());
+  let checking = $state(false);
+  let health = $state<Record<number, ModelHealthResult>>({});
+  let checkingId = $state<number | null>(null);
+
+  const autoDisabled = $derived(models.filter((m) => !!m.autoDisabledAt));
+
+  function elapsedText(iso: string): string {
+    const t = new Date(iso).getTime();
+    if (isNaN(t)) return "";
+    const diff = Math.max(0, now - t);
+    const mins = Math.floor(diff / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    if (hours < 24) return remMins ? `${hours}h ${remMins}m ago` : `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours ? `${days}d ${remHours}h ago` : `${days}d ago`;
+  }
+
+  async function checkAll(reEnable: boolean) {
+    checking = true;
+    try {
+      const results = await AppService.CheckAutoDisabledModels(reEnable) ?? [];
+      const next: Record<number, ModelHealthResult> = {};
+      for (const r of results) next[r.modelId] = r;
+      health = { ...health, ...next };
+      const working = results.filter((r) => r.ok).length;
+      if (reEnable) {
+        const enabled = results.filter((r) => r.reEnabled).length;
+        toasts.success(`${working} working, ${enabled} re-enabled`);
+      } else {
+        toasts.info(`${working} of ${results.length} models are working`);
+      }
+      if (reEnable) await load();
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function checkOne(m: Model, reEnable: boolean) {
+    checkingId = m.id;
+    try {
+      // Check without re-enabling anything, then re-enable only this model if
+      // it is working and the user asked for it.
+      const results = await AppService.CheckAutoDisabledModels(false) ?? [];
+      const r = results.find((x) => x.modelId === m.id);
+      if (r) {
+        health = { ...health, [m.id]: r };
+        if (r.ok && reEnable) {
+          await AppService.ReEnableModel(m.id);
+          toasts.success(`${m.upstreamModelId} is working — re-enabled`);
+          await load();
+        } else if (r.ok) {
+          toasts.success(`${m.upstreamModelId} is working (${r.message}, ${r.latencyMs} ms)`);
+        } else {
+          toasts.error(`${m.upstreamModelId} still failing: ${r.message}`);
+        }
+      }
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      checkingId = null;
+    }
+  }
+
+  async function reEnableOne(m: Model) {
+    try {
+      await AppService.ReEnableModel(m.id);
+      await load();
+      toasts.success(`${m.upstreamModelId} re-enabled`);
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    }
+  }
 
   function focusSelect(node: HTMLInputElement) {
     node.focus();
@@ -71,7 +151,11 @@
     }
   }
 
-  onMount(load);
+  onMount(() => {
+    load();
+    const t = setInterval(() => (now = Date.now()), 30000);
+    return () => clearInterval(t);
+  });
 
   let filtered = $derived(
     models.filter((m) => {
@@ -87,7 +171,12 @@
   async function toggle(m: Model) {
     try {
       await AppService.UpdateModel({ ...m, enabled: !m.enabled });
-      m.enabled = !m.enabled;
+      if (m.autoDisabledAt || !m.enabled) {
+        // Enabling clears the auto-disable marker server-side; reload to sync.
+        await load();
+      } else {
+        m.enabled = !m.enabled;
+      }
     } catch (e) {
       toasts.error(errorMessage(e));
     }
@@ -148,6 +237,64 @@
   </select>
 </div>
 
+{#if autoDisabled.length > 0}
+  <section class="card mb-4 overflow-hidden border-warn/30">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-warnsoft/40 px-4 py-3">
+      <div class="flex items-center gap-2.5">
+        <div class="flex h-8 w-8 items-center justify-center rounded-[7px] bg-warnsoft text-warn"><ShieldAlert size={16} /></div>
+        <div>
+          <div class="text-[13px] font-semibold">Auto-disabled models <span class="ml-1 chip-warn">{autoDisabled.length}</span></div>
+          <div class="text-[11px] text-muted">Quota exhausted after 3 retries. Their positions were kept. Check which ones work now.</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button class="btn-secondary btn-sm" onclick={() => checkAll(false)} disabled={checking}>
+          {#if checking}<LoaderCircle size={13} class="animate-spin" />{:else}<ShieldAlert size={13} />{/if} Check all
+        </button>
+        <button class="btn-accent btn-sm" onclick={() => checkAll(true)} disabled={checking}>
+          {#if checking}<LoaderCircle size={13} class="animate-spin" />{:else}<RotateCcw size={13} />{/if} Check &amp; re-enable working
+        </button>
+      </div>
+    </div>
+    <div class="divide-y divide-line/70">
+      {#each autoDisabled as m (m.id)}
+        {@const r = health[m.id]}
+        <div class="flex flex-wrap items-center gap-3 px-4 py-3">
+          <div class="min-w-0 flex-1">
+            <div class="truncate font-mono text-[12px] font-medium">{m.upstreamModelId}</div>
+            <div class="text-[11px] text-muted">{m.providerName} · disabled {elapsedText(m.autoDisabledAt)}</div>
+            {#if m.autoDisableReason}
+              <div class="mt-0.5 truncate text-[11px] text-muted" title={m.autoDisableReason}>{m.autoDisableReason}</div>
+            {/if}
+            {#if r}
+              <div class="mt-1 flex items-center gap-1.5 text-[11px] {r.ok ? 'text-ok' : 'text-bad'}">
+                {#if r.ok}<CircleCheck size={12} />{:else}<CircleX size={12} />{/if}
+                <span class="break-words">{r.message}</span>
+                {#if r.latencyMs > 0}<span class="text-muted">· {r.latencyMs} ms</span>{/if}
+              </div>
+            {/if}
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <span class="chip-neutral"><Clock size={11} />{elapsedText(m.autoDisabledAt)}</span>
+            {#if r?.ok}
+              <span class="chip-ok">working</span>
+            {:else if r}
+              <span class="chip-bad">failing</span>
+            {/if}
+            <button class="btn-secondary btn-sm" onclick={() => checkOne(m, false)} disabled={checkingId === m.id || checking}>
+              {#if checkingId === m.id}<LoaderCircle size={13} class="animate-spin" />{:else}<ShieldAlert size={13} />{/if} Check
+            </button>
+            <button class="btn-accent btn-sm" onclick={() => checkOne(m, true)} disabled={checkingId === m.id || checking}>
+              <RotateCcw size={13} /> Check &amp; enable
+            </button>
+            <button class="btn-ghost btn-sm" onclick={() => reEnableOne(m)} disabled={checkingId === m.id} title="Enable without checking">Enable</button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  </section>
+{/if}
+
 {#if loading}
   <div class="card p-10 text-center text-sm text-muted">Loading models…</div>
 {:else if models.length === 0}
@@ -174,7 +321,7 @@
         <tbody>
           {#each filtered as m, i (m.id)}
             {@const realIndex = models.findIndex((x) => x.id === m.id)}
-            <tr class="group border-b border-line/70 transition last:border-0 hover:bg-surface2/40 {m.enabled ? '' : 'opacity-55'}">
+            <tr class="group border-b border-line/70 transition last:border-0 hover:bg-surface2/40 {m.enabled ? '' : 'opacity-55'} {m.autoDisabledAt ? 'bg-warnsoft/25' : ''}">
               <td class="td">
                 {#if posEditingId === m.id}
                   <div class="flex items-center gap-1">
@@ -212,6 +359,11 @@
                 <div class="mt-0.5 flex items-center gap-1.5">
                   <span class="font-mono text-[11px] text-muted">{m.upstreamModelId}</span>
                 </div>
+                {#if m.autoDisabledAt}
+                  <div class="mt-1 flex items-center gap-1 text-[11px] text-warn">
+                    <ShieldAlert size={11} /> auto-disabled {elapsedText(m.autoDisabledAt)}
+                  </div>
+                {/if}
               </td>
               <td class="td text-muted">{m.providerName}</td>
               <td class="td">

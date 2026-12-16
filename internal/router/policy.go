@@ -23,6 +23,13 @@ var RateLimitWaitSchedule = []time.Duration{
 // Default is 5 minutes.
 const DefaultAttemptTimeout = 5 * time.Minute
 
+// DefaultQuotaRetries is how many times a quota-exhausted model is retried
+// (each after DefaultQuotaRetryDelay) before it is auto-disabled.
+const DefaultQuotaRetries = 3
+
+// DefaultQuotaRetryDelay is the gap between quota retries.
+const DefaultQuotaRetryDelay = 5 * time.Second
+
 // Policy controls retry-then-fallback behaviour.
 type Policy struct {
 	// RateLimitWaits is the sequence of waits before re-trying the same model
@@ -33,6 +40,11 @@ type Policy struct {
 	// transient server/network/stream errors. Zero disables the retry (falls
 	// back immediately).
 	TransientRetryDelay time.Duration
+	// QuotaRetries is how many times a quota/billing-exhausted model is retried
+	// before being auto-disabled. Zero disables the retry (disable at once).
+	QuotaRetries int
+	// QuotaRetryDelay is the wait between quota retries.
+	QuotaRetryDelay time.Duration
 	// AttemptTimeout bounds one call; exceeded => slow-model error.
 	AttemptTimeout time.Duration
 	// Sleep is injectable for tests.
@@ -44,6 +56,8 @@ func DefaultPolicy() Policy {
 	return Policy{
 		RateLimitWaits:      RateLimitWaitSchedule,
 		TransientRetryDelay: time.Second,
+		QuotaRetries:        DefaultQuotaRetries,
+		QuotaRetryDelay:     DefaultQuotaRetryDelay,
 		AttemptTimeout:      DefaultAttemptTimeout,
 		Sleep:               sleepContext,
 	}
@@ -68,16 +82,32 @@ type Decision struct {
 	Wait   time.Duration
 	Reason string
 	Kind   providers.ErrorKind
+	// AutoDisable is set when the model should be disabled after this failure
+	// (quota retries exhausted). The model's position is left untouched.
+	AutoDisable bool
+}
+
+// Counts tracks same-model retries already performed for one candidate.
+type Counts struct {
+	RateLimitWaits   int
+	TransientRetries int
+	QuotaRetries     int
 }
 
 // NextFailure classifies err and decides what the router should do.
 // rateLimitIndex counts how many rate-limit waits have already happened for
 // this candidate; transientRetries counts same-model transient retries.
 func (p Policy) NextFailure(err error, rateLimitIndex, transientRetries int) Decision {
+	return p.NextFailureEx(err, Counts{RateLimitWaits: rateLimitIndex, TransientRetries: transientRetries})
+}
+
+// NextFailureEx classifies err and decides what the router should do, using
+// the full set of same-model retry counters for this candidate.
+func (p Policy) NextFailureEx(err error, c Counts) Decision {
 	var ue *providers.UpstreamError
 	if !errors.As(err, &ue) {
 		// Unknown error: treat as transient.
-		if p.TransientRetryDelay > 0 && transientRetries == 0 {
+		if p.TransientRetryDelay > 0 && c.TransientRetries == 0 {
 			return Decision{Action: ActionRetrySameModel, Wait: p.TransientRetryDelay, Kind: providers.ErrServer, Reason: "transient retry"}
 		}
 		return Decision{Action: ActionFallback, Kind: providers.ErrServer}
@@ -89,21 +119,33 @@ func (p Policy) NextFailure(err error, rateLimitIndex, transientRetries int) Dec
 		if len(schedule) == 0 {
 			return Decision{Action: ActionFallback, Kind: ue.Kind}
 		}
-		idx := rateLimitIndex
-		if idx >= len(schedule) {
+		if c.RateLimitWaits >= len(schedule) {
 			return Decision{Action: ActionFallback, Kind: ue.Kind, Reason: "rate limit wait schedule exhausted"}
 		}
-		wait := schedule[idx]
-		return Decision{Action: ActionRetrySameModel, Wait: wait, Kind: ue.Kind, Reason: "rate limited"}
+		return Decision{Action: ActionRetrySameModel, Wait: schedule[c.RateLimitWaits], Kind: ue.Kind, Reason: "rate limited"}
 
-	case providers.ErrQuota, providers.ErrAuth, providers.ErrBadRequest, providers.ErrNotFound:
+	case providers.ErrQuota:
+		// Quota/billing exhaustion: retry the same model up to QuotaRetries
+		// times with a short gap (a provider may have a short cooldown or the
+		// message may be transient). If it still fails, auto-disable the model
+		// (keeping its position) and fall back to the next candidate.
+		if c.QuotaRetries < p.QuotaRetries {
+			wait := p.QuotaRetryDelay
+			if wait <= 0 {
+				wait = DefaultQuotaRetryDelay
+			}
+			return Decision{Action: ActionRetrySameModel, Wait: wait, Kind: ue.Kind, Reason: "quota retry"}
+		}
+		return Decision{Action: ActionFallback, Kind: ue.Kind, Reason: "quota retries exhausted", AutoDisable: true}
+
+	case providers.ErrAuth, providers.ErrBadRequest, providers.ErrNotFound:
 		// Non-transient: waiting will not help. Fall back immediately.
 		return Decision{Action: ActionFallback, Kind: ue.Kind}
 
 	case providers.ErrNetwork:
 		// Internet-level failure: wait for connectivity to come back, then
 		// retry the same model once.
-		if transientRetries == 0 {
+		if c.TransientRetries == 0 {
 			return Decision{Action: ActionWaitNetwork, Kind: ue.Kind, Reason: "network unavailable"}
 		}
 		return Decision{Action: ActionFallback, Kind: ue.Kind}
@@ -115,13 +157,13 @@ func (p Policy) NextFailure(err error, rateLimitIndex, transientRetries int) Dec
 		return Decision{Action: ActionFallback, Kind: ue.Kind, Reason: "slow model"}
 
 	case providers.ErrServer, providers.ErrInvalid:
-		if p.TransientRetryDelay > 0 && transientRetries == 0 {
+		if p.TransientRetryDelay > 0 && c.TransientRetries == 0 {
 			return Decision{Action: ActionRetrySameModel, Wait: p.TransientRetryDelay, Kind: ue.Kind, Reason: "transient retry"}
 		}
 		return Decision{Action: ActionFallback, Kind: ue.Kind}
 
 	default:
-		if p.TransientRetryDelay > 0 && transientRetries == 0 {
+		if p.TransientRetryDelay > 0 && c.TransientRetries == 0 {
 			return Decision{Action: ActionRetrySameModel, Wait: p.TransientRetryDelay, Kind: ue.Kind, Reason: "transient retry"}
 		}
 		return Decision{Action: ActionFallback, Kind: ue.Kind}

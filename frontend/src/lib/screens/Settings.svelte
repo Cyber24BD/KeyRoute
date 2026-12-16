@@ -158,7 +158,11 @@
               <span class="text-muted">background probe every 5s; request waits until internet returns, then retries the same model; no other model is tried</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <span class="chip-neutral">Quota / auth</span>
+              <span class="chip-neutral">Quota exhausted</span>
+              <span class="text-muted">retry same model 3 times with 5s gap → if still failing, auto-disable the model (position kept) and fall back + notification. Check &amp; re-enable later from Models.</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="chip-neutral">Auth / bad request</span>
               <span class="text-muted">immediate fallback (no waiting) + notification</span>
             </div>
             <div class="flex flex-wrap items-center gap-2">

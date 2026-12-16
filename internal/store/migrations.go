@@ -213,6 +213,14 @@ ORDER BY id DESC
 LIMIT 500;
 `,
 	},
+	{
+		version: 7,
+		name:    "model auto-disable tracking",
+		sql: `
+ALTER TABLE models ADD COLUMN auto_disabled_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN auto_disable_reason TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.

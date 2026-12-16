@@ -115,9 +115,10 @@ func TestRateLimitWaitsThenSameModelSucceeds(t *testing.T) {
 	}
 }
 
-func TestQuotaFallsBackImmediatelyWithNotification(t *testing.T) {
-	var bCalls atomic.Int32
+func TestQuotaRetriesThreeTimesThenAutoDisablesAndFallsBack(t *testing.T) {
+	var aCalls, bCalls atomic.Int32
 	upstreamA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aCalls.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":{"message":"You exceeded your current quota, insufficient_quota"}}`))
 	}))
@@ -159,20 +160,103 @@ func TestQuotaFallsBackImmediatelyWithNotification(t *testing.T) {
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 	})
 	if resp.StatusCode != 200 || !containsJSON(body, "from B") {
-		t.Fatalf("expected immediate fallback to B: %d %s", resp.StatusCode, body)
+		t.Fatalf("expected fallback to B: %d %s", resp.StatusCode, body)
 	}
-	if len(waitLog) != 0 {
-		t.Fatalf("quota failure must not wait, got waits %v", waitLog)
+	// Quota model is retried 3 times (5s gaps), then auto-disabled and B serves the request.
+	if aCalls.Load() != 4 {
+		t.Fatalf("quota model calls = %d, want 4 (1 initial + 3 retries)", aCalls.Load())
 	}
-	notes, _ := st.ListNotifications(10)
-	found := false
-	for _, n := range notes {
-		if n.Kind == "quota" && n.ProviderID == pa.ID && n.ModelID > 0 {
-			found = true
+	if bCalls.Load() != 1 {
+		t.Fatalf("backup model calls = %d, want 1", bCalls.Load())
+	}
+	if len(waitLog) != 3 {
+		t.Fatalf("expected 3 quota waits, got %v", waitLog)
+	}
+	for i, w := range waitLog {
+		if w != 5*time.Second {
+			t.Fatalf("wait[%d] = %v, want 5s", i, w)
 		}
 	}
-	if !found {
-		t.Fatalf("expected quota notification for quota-model, got %+v", notes)
+
+	// Model auto-disabled, marker stored, position preserved.
+	models, _ := st.ListModels(0)
+	var quotaModel store.Model
+	for _, m := range models {
+		if m.UpstreamModelID == "quota-model" {
+			quotaModel = m
+		}
+	}
+	if quotaModel.Enabled {
+		t.Fatal("quota-model should be disabled after failing quota retries")
+	}
+	if quotaModel.AutoDisabledAt == "" {
+		t.Fatal("auto_disabled_at not recorded")
+	}
+	if quotaModel.SortOrder != models[0].SortOrder {
+		// It was created first, so it must still be first in order.
+		t.Fatalf("position changed: sortOrder=%d", quotaModel.SortOrder)
+	}
+
+	autoList, _ := st.AutoDisabledModels()
+	if len(autoList) != 1 || autoList[0].UpstreamModelID != "quota-model" {
+		t.Fatalf("auto disabled list = %+v", autoList)
+	}
+
+	notes, _ := st.ListNotifications(10)
+	foundDisable := false
+	for _, n := range notes {
+		if n.Kind == "auto_disable" && n.ProviderID == pa.ID && n.ModelID > 0 {
+			foundDisable = true
+		}
+	}
+	if !foundDisable {
+		t.Fatalf("expected auto_disable notification, got %+v", notes)
+	}
+
+	// A second request must skip the disabled model entirely and go straight to B.
+	aCallsBefore := aCalls.Load()
+	resp2, body2 := env.postJSON(t, "/v1/chat/completions", map[string]any{
+		"model":    "auto",
+		"messages": []any{map[string]any{"role": "user", "content": "again"}},
+	})
+	if resp2.StatusCode != 200 || !containsJSON(body2, "from B") {
+		t.Fatalf("second request should go to B: %d %s", resp2.StatusCode, body2)
+	}
+	if aCalls.Load() != aCallsBefore {
+		t.Fatalf("auto-disabled model was called again: %d -> %d", aCallsBefore, aCalls.Load())
+	}
+
+	// Quota recovery: once the upstream starts working, check + re-enable restores it.
+	recovering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[{"index":0,"message":{"role":"assistant","content":"back in business"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`))
+	}))
+	defer recovering.Close()
+	// Point provider A at the now-working upstream and validate the model directly.
+	pa2, _ := st.GetProvider(pa.ID)
+	_ = pa2
+	res := pm.ValidateModel(t.Context(), pa.ID, "quota-model")
+	// provider A still points to the failing server: validation must fail.
+	if res.OK {
+		t.Fatal("validate against failing upstream should not be ok")
+	}
+	// Re-point the provider to the working server.
+	paRec, _ := st.GetProvider(pa.ID)
+	paRec.BaseURL = recovering.URL + "/v1"
+	_ = st.UpdateProvider(&paRec)
+	res = pm.ValidateModel(t.Context(), pa.ID, "quota-model")
+	if !res.OK {
+		t.Fatalf("expected validation success against working upstream: %+v", res)
+	}
+	if err := st.ReEnableModel(quotaModel.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.GetModel(quotaModel.ID)
+	if !after.Enabled || after.AutoDisabledAt != "" {
+		t.Fatalf("model not re-enabled cleanly: %+v", after)
+	}
+	if after.SortOrder != quotaModel.SortOrder {
+		t.Fatalf("re-enable changed position: %d -> %d", quotaModel.SortOrder, after.SortOrder)
 	}
 }
 

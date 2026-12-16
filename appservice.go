@@ -211,6 +211,66 @@ func (s *AppService) MoveModel(id int64, position int) error {
 	return s.runtime.Store.MoveModel(id, position)
 }
 
+// AutoDisabledModels lists models automatically disabled due to quota
+// exhaustion, including when they were disabled.
+func (s *AppService) AutoDisabledModels() ([]store.Model, error) {
+	list, err := s.runtime.Store.AutoDisabledModels()
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []store.Model{}
+	}
+	return list, nil
+}
+
+// ModelHealthResult is the outcome of checking one model with a tiny request.
+type ModelHealthResult struct {
+	ModelID         int64  `json:"modelId"`
+	UpstreamModelID string `json:"upstreamModelId"`
+	ProviderName    string `json:"providerName"`
+	OK              bool   `json:"ok"`
+	Message         string `json:"message"`
+	LatencyMS       int64  `json:"latencyMs"`
+	ReEnabled       bool   `json:"reEnabled"`
+}
+
+// CheckAutoDisabledModels sends a tiny request to each auto-disabled model to
+// see whether it is working again. When reEnableWorking is true, every working
+// model is re-enabled in the same call (keeping its position).
+func (s *AppService) CheckAutoDisabledModels(reEnableWorking bool) ([]ModelHealthResult, error) {
+	list, err := s.runtime.Store.AutoDisabledModels()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ModelHealthResult, 0, len(list))
+	for _, m := range list {
+		ctx, cancel := context.WithTimeout(context.Background(), 50_000_000_000)
+		res := s.runtime.Providers.ValidateModel(ctx, m.ProviderID, m.UpstreamModelID)
+		cancel()
+		item := ModelHealthResult{
+			ModelID:         m.ID,
+			UpstreamModelID: m.UpstreamModelID,
+			ProviderName:    m.ProviderName,
+			OK:              res.OK,
+			Message:         res.Message,
+			LatencyMS:       res.LatencyMS,
+		}
+		if res.OK && reEnableWorking {
+			if err := s.runtime.Store.ReEnableModel(m.ID); err == nil {
+				item.ReEnabled = true
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// ReEnableModel re-enables a single auto-disabled model, keeping its position.
+func (s *AppService) ReEnableModel(id int64) error {
+	return s.runtime.Store.ReEnableModel(id)
+}
+
 // ---------------------------------------------------------------------------
 // Usage & analytics
 // ---------------------------------------------------------------------------
