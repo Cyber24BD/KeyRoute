@@ -93,6 +93,89 @@ func TestProviderAndModelLifecycle(t *testing.T) {
 	}
 }
 
+func TestMoveModelPositionSemantics(t *testing.T) {
+	st := openTestStore(t)
+	p := &Provider{Name: "P", BaseURL: "http://x/v1", Enabled: true}
+	if err := st.CreateProvider(p); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{}
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		m := &Model{ProviderID: p.ID, UpstreamModelID: name, Enabled: true}
+		if err := st.CreateModel(m); err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = m.ID
+	}
+	orderNames := func() []string {
+		list, err := st.ListModels(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make([]string, 0, len(list))
+		for _, m := range list {
+			out = append(out, m.UpstreamModelID)
+		}
+		return out
+	}
+
+	// Move "e" (position 5) up to position 2: a, e, b, c, d
+	if err := st.MoveModel(ids["e"], 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := join(orderNames()); got != "a,e,b,c,d" {
+		t.Fatalf("move up: got %s", got)
+	}
+
+	// Move "a" (position 1) down to position 4: e, b, c, a, d
+	if err := st.MoveModel(ids["a"], 4); err != nil {
+		t.Fatal(err)
+	}
+	if got := join(orderNames()); got != "e,b,c,a,d" {
+		t.Fatalf("move down: got %s", got)
+	}
+
+	// Position beyond end clamps to last: e, b, c, d, a
+	if err := st.MoveModel(ids["a"], 99); err != nil {
+		t.Fatal(err)
+	}
+	if got := join(orderNames()); got != "e,b,c,d,a" {
+		t.Fatalf("clamp high: got %s", got)
+	}
+
+	// Position below 1 clamps to first: a, e, b, c, d
+	if err := st.MoveModel(ids["a"], 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := join(orderNames()); got != "a,e,b,c,d" {
+		t.Fatalf("clamp low: got %s", got)
+	}
+
+	// Unknown model errors.
+	if err := st.MoveModel(99999, 1); err == nil {
+		t.Fatal("expected error for unknown model")
+	}
+
+	// sort_order is dense 1..n.
+	list, _ := st.ListModels(0)
+	for i, m := range list {
+		if m.SortOrder != i+1 {
+			t.Fatalf("sort_order not dense: index %d has %d", i, m.SortOrder)
+		}
+	}
+}
+
+func join(in []string) string {
+	out := ""
+	for i, s := range in {
+		if i > 0 {
+			out += ","
+		}
+		out += s
+	}
+	return out
+}
+
 func TestUsageAggregates(t *testing.T) {
 	st := openTestStore(t)
 	p := &Provider{Name: "P", BaseURL: "http://x/v1", Enabled: true}

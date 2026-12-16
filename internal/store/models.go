@@ -411,6 +411,74 @@ func (s *Store) ReorderModels(ids []int64) error {
 	return tx.Commit()
 }
 
+// MoveModel moves a model to a 1-based global position. The model currently at
+// that position and everything after it shifts down by one; moving up shifts
+// the crossed models up by one. Out-of-range positions are clamped.
+func (s *Store) MoveModel(id int64, position int) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT id FROM models ORDER BY sort_order ASC, id ASC`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	var order []int64
+	found := false
+	for rows.Next() {
+		var mid int64
+		if err := rows.Scan(&mid); err != nil {
+			_ = rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		if mid == id {
+			found = true
+		}
+		order = append(order, mid)
+	}
+	if err := rows.Close(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if !found {
+		_ = tx.Rollback()
+		return ErrNotFound
+	}
+	if position < 1 {
+		position = 1
+	}
+	if position > len(order) {
+		position = len(order)
+	}
+	from := -1
+	for i, mid := range order {
+		if mid == id {
+			from = i
+			break
+		}
+	}
+	moved := order[from]
+	rest := make([]int64, 0, len(order)-1)
+	rest = append(rest, order[:from]...)
+	rest = append(rest, order[from+1:]...)
+	target := position - 1
+	final := make([]int64, 0, len(order))
+	final = append(final, rest[:target]...)
+	final = append(final, moved)
+	final = append(final, rest[target:]...)
+
+	ts := now()
+	for i, mid := range final {
+		if _, err := tx.Exec(`UPDATE models SET sort_order = ?, updated_at = ? WHERE id = ?`, i+1, ts, mid); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // EnabledRoutingModels returns enabled models of enabled providers in priority
 // order. This is the candidate list for the virtual "auto" model.
 func (s *Store) EnabledRoutingModels() ([]Model, error) {

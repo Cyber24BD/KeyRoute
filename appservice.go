@@ -206,6 +206,11 @@ func (s *AppService) ReorderModels(ids []int64) error {
 	return s.runtime.Store.ReorderModels(ids)
 }
 
+// MoveModel moves a model to a 1-based global position, shifting others.
+func (s *AppService) MoveModel(id int64, position int) error {
+	return s.runtime.Store.MoveModel(id, position)
+}
+
 // ---------------------------------------------------------------------------
 // Usage & analytics
 // ---------------------------------------------------------------------------

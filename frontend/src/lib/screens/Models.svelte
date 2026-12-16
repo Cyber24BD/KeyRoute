@@ -5,8 +5,8 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Modal from "../components/Modal.svelte";
   import {
-    RefreshCw, Search, ArrowUp, ArrowDown, Eye, Brain, Wrench, Settings2, Trash2, Route, Check,
-    Layers, Sparkles,
+    RefreshCw, Search, Eye, Brain, Wrench, Settings2, Trash2, Route, Check,
+    Layers, Sparkles, CornerDownLeft,
   } from "lucide-svelte";
   import { errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
@@ -18,6 +18,46 @@
   let editing = $state<Model | null>(null);
   let saving = $state(false);
   let providers = $state<string[]>([]);
+  let posEditingId = $state<number | null>(null);
+  let posInput = $state("");
+  let moving = $state(false);
+
+  function focusSelect(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+  }
+
+  function beginPos(m: Model) {
+    const index = models.findIndex((x) => x.id === m.id);
+    posEditingId = m.id;
+    posInput = String(index + 1);
+  }
+
+  function cancelPos() {
+    posEditingId = null;
+    posInput = "";
+  }
+
+  async function commitPos(m: Model) {
+    const target = Number.parseInt(posInput, 10);
+    const current = models.findIndex((x) => x.id === m.id) + 1;
+    if (!Number.isFinite(target) || target < 1 || target > models.length || target === current) {
+      cancelPos();
+      return;
+    }
+    moving = true;
+    try {
+      await AppService.MoveModel(m.id, target);
+      cancelPos();
+      await load();
+      toasts.success(`Moved to position ${target}`);
+    } catch (e) {
+      toasts.error(errorMessage(e));
+      cancelPos();
+    } finally {
+      moving = false;
+    }
+  }
 
   async function load() {
     loading = true;
@@ -50,21 +90,6 @@
       m.enabled = !m.enabled;
     } catch (e) {
       toasts.error(errorMessage(e));
-    }
-  }
-
-  async function move(m: Model, dir: -1 | 1) {
-    const index = models.findIndex((x) => x.id === m.id);
-    const target = index + dir;
-    if (index < 0 || target < 0 || target >= models.length) return;
-    const next = [...models];
-    [next[index], next[target]] = [next[target], next[index]];
-    models = next;
-    try {
-      await AppService.ReorderModels(models.map((x) => x.id));
-    } catch (e) {
-      toasts.error(errorMessage(e));
-      await load();
     }
   }
 
@@ -137,7 +162,7 @@
       <table class="w-full">
         <thead class="border-b border-line bg-surface2/60">
           <tr>
-            <th class="th w-20">Order</th>
+            <th class="th w-28">Position</th>
             <th class="th">Model</th>
             <th class="th">Provider</th>
             <th class="th">Capabilities</th>
@@ -151,15 +176,36 @@
             {@const realIndex = models.findIndex((x) => x.id === m.id)}
             <tr class="group border-b border-line/70 transition last:border-0 hover:bg-surface2/40 {m.enabled ? '' : 'opacity-55'}">
               <td class="td">
-                <div class="flex items-center gap-0.5">
-                  <span class="num mr-1.5 w-5 text-center text-xs text-muted">{realIndex + 1}</span>
-                  <button class="btn-ghost !h-7 !w-7 !px-0" onclick={() => move(m, -1)} disabled={realIndex === 0} title="Move up" aria-label="Move up">
-                    <ArrowUp size={14} />
+                {#if posEditingId === m.id}
+                  <div class="flex items-center gap-1">
+                    <input
+                      class="input num !h-8 !w-16 !px-2 !py-1 text-center text-xs"
+                      type="number"
+                      min="1"
+                      max={models.length}
+                      bind:value={posInput}
+                      use:focusSelect
+                      disabled={moving}
+                      onkeydown={(e) => {
+                        if (e.key === "Enter") { e.preventDefault(); commitPos(m); }
+                        if (e.key === "Escape") { e.preventDefault(); cancelPos(); }
+                      }}
+                      onblur={() => { if (!moving) commitPos(m); }}
+                      aria-label={`New position for ${m.upstreamModelId}`}
+                    />
+                    <span class="text-[11px] text-muted">/ {models.length}</span>
+                  </div>
+                {:else}
+                  <button
+                    class="group/pos inline-flex items-center gap-1.5 rounded-[6px] border border-transparent px-2 py-1 transition hover:border-line hover:bg-surface2"
+                    onclick={() => beginPos(m)}
+                    title="Click to type a new position"
+                    aria-label={`Position ${realIndex + 1}, click to move`}
+                  >
+                    <span class="num tabular-nums inline-flex h-6 min-w-6 items-center justify-center rounded-[5px] bg-surface2 px-1.5 text-xs font-semibold text-ink2 group-hover/pos:bg-surface">{realIndex + 1}</span>
+                    <CornerDownLeft size={12} class="text-muted opacity-0 transition group-hover/pos:opacity-100" />
                   </button>
-                  <button class="btn-ghost !h-7 !w-7 !px-0" onclick={() => move(m, 1)} disabled={realIndex === models.length - 1} title="Move down" aria-label="Move down">
-                    <ArrowDown size={14} />
-                  </button>
-                </div>
+                {/if}
               </td>
               <td class="td">
                 <div class="font-medium">{m.displayName || m.upstreamModelId}</div>
