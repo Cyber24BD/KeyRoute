@@ -253,6 +253,11 @@ func (s *AppService) ListUsageEvents(limit int) ([]store.UsageEvent, error) {
 	return s.runtime.Store.ListUsageEvents(limit)
 }
 
+// RequestLogCap returns the rolling maximum number of request logs retained.
+func (s *AppService) RequestLogCap() int {
+	return store.MaxRequestLogs
+}
+
 func (s *AppService) GetRoutingAttempts(requestID string) ([]store.RoutingAttempt, error) {
 	return s.runtime.Store.ListRoutingAttempts(requestID)
 }

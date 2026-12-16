@@ -19,7 +19,7 @@
   async function load() {
     loading = true;
     try {
-      events = (await AppService.ListUsageEvents(200)) ?? [];
+      events = (await AppService.ListUsageEvents(500)) ?? [];
     } catch (e) {
       toasts.error(errorMessage(e));
     } finally {
@@ -48,7 +48,7 @@
   }
 </script>
 
-<PageHeader eyebrow="Insights" title="Request Logs" subtitle="Every proxied request with its routing attempts. Prompt bodies and API keys are never logged.">
+<PageHeader eyebrow="Insights" title="Request Logs" subtitle={`Showing ${events.length} of a rolling 500-request history — oldest entries are pruned automatically. Prompt bodies and API keys are never logged.`}>
   {#snippet actions()}
     <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3.5 py-2 text-[13px] font-medium text-ink2 transition hover:border-linestrong">
       <input type="checkbox" class="accent-accent" bind:checked={onlyProblems} /> Problems only

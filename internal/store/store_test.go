@@ -176,6 +176,40 @@ func join(in []string) string {
 	return out
 }
 
+func TestRequestLogCapKeeps500(t *testing.T) {
+	st := openTestStore(t)
+	for i := 0; i < 505; i++ {
+		e := &UsageEvent{RequestID: "r", RequestedModel: "auto", Status: "success", TotalTokens: 1}
+		if err := st.InsertUsageEvent(e); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+		_ = st.InsertRoutingAttempt(&RoutingAttempt{RequestID: e.RequestID, AttemptIndex: 1, Status: "success"})
+	}
+	var count int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM usage_events`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != MaxRequestLogs {
+		t.Fatalf("usage_events count = %d, want %d", count, MaxRequestLogs)
+	}
+	// Routing attempts of pruned requests are removed too.
+	var attempts int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM routing_attempts a WHERE NOT EXISTS (SELECT 1 FROM usage_events e WHERE e.request_id = a.request_id)`).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 {
+		t.Fatalf("orphaned routing attempts = %d, want 0", attempts)
+	}
+	// Totals reflect only the retained rows.
+	totals, err := st.Totals()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.Requests != MaxRequestLogs {
+		t.Fatalf("totals requests = %d, want %d", totals.Requests, MaxRequestLogs)
+	}
+}
+
 func TestUsageAggregates(t *testing.T) {
 	st := openTestStore(t)
 	p := &Provider{Name: "P", BaseURL: "http://x/v1", Enabled: true}

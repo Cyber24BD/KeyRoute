@@ -38,7 +38,13 @@ type UsageEvent struct {
 	CreatedAt        string  `json:"createdAt"`
 }
 
-// InsertUsageEvent stores a usage event and fills its ID.
+// MaxRequestLogs is the maximum number of request/usage events kept in the
+// database. Older rows (and their routing attempts) are pruned on insert so the
+// local database never grows unbounded.
+const MaxRequestLogs = 500
+
+// InsertUsageEvent stores a usage event, fills its ID, and prunes old rows
+// beyond MaxRequestLogs.
 func (s *Store) InsertUsageEvent(e *UsageEvent) error {
 	if e.Currency == "" {
 		e.Currency = "USD"
@@ -60,7 +66,27 @@ func (s *Store) InsertUsageEvent(e *UsageEvent) error {
 		return err
 	}
 	e.ID, err = res.LastInsertId()
-	return err
+	if err != nil {
+		return err
+	}
+	s.pruneRequestLogs()
+	return nil
+}
+
+// pruneRequestLogs deletes usage events beyond the newest MaxRequestLogs rows
+// plus routing attempts belonging to the removed requests.
+func (s *Store) pruneRequestLogs() {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM usage_events`).Scan(&count); err != nil || count <= MaxRequestLogs {
+		return
+	}
+	cutoff := count - MaxRequestLogs
+	_, _ = s.db.Exec(`DELETE FROM routing_attempts WHERE request_id IN (
+		SELECT request_id FROM usage_events ORDER BY id ASC LIMIT ?
+	)`, cutoff)
+	_, _ = s.db.Exec(`DELETE FROM usage_events WHERE id IN (
+		SELECT id FROM usage_events ORDER BY id ASC LIMIT ?
+	)`, cutoff)
 }
 
 // RoutingAttempt records one upstream attempt made by the router.
@@ -143,8 +169,8 @@ func (s *Store) SpendByProvider() (map[int64]float64, error) {
 
 // ListUsageEvents returns recent usage events, newest first.
 func (s *Store) ListUsageEvents(limit int) ([]UsageEvent, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
+	if limit <= 0 || limit > MaxRequestLogs {
+		limit = MaxRequestLogs
 	}
 	rows, err := s.db.Query(`SELECT e.id, e.request_id, COALESCE(e.provider_id, 0), COALESCE(p.name, ''),
 		COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, ''), e.requested_model, e.endpoint, e.stream,
