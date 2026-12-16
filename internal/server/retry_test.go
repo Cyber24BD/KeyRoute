@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -394,6 +395,90 @@ func TestManualRetryPinsToSameModel(t *testing.T) {
 	// It still got one transient same-model retry before giving up.
 	if len(waitLog) != 1 {
 		t.Fatalf("expected one transient retry wait, got %v", waitLog)
+	}
+}
+
+func TestLocalAPIKeyAuthAndAttribution(t *testing.T) {
+	env := newEnv(t)
+	upstream := mockOpenAI(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+	})
+	p, _ := env.managers.Create(providers.ProviderInput{Name: "P", Protocol: "openai", BaseURL: upstream.URL + "/v1", APIKey: "k", Enabled: true})
+	_ = env.store.CreateModel(&store.Model{ProviderID: p.ID, UpstreamModelID: "m", Enabled: true})
+
+	// No keys configured: endpoint is open (backward compatible).
+	resp, _ := env.get(t, "/v1/models")
+	if resp.StatusCode != 200 {
+		t.Fatalf("open endpoint status = %d", resp.StatusCode)
+	}
+
+	// Create a key.
+	raw := "kr_local_testkey123"
+	ref := "apikey_testref"
+	_ = env.secrets.Set(ref, raw)
+	k := &store.APIKey{Name: "School Management", Prefix: raw[:17] + "…", KeyRef: ref, Enabled: true}
+	if err := env.store.CreateAPIKey(k); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing key -> 401.
+	resp, _ = env.get(t, "/v1/models")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without key, got %d", resp.StatusCode)
+	}
+	// Wrong key -> 401.
+	req, _ := http.NewRequest(http.MethodGet, env.server.BaseURL()+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer wrong")
+	r2, _ := http.DefaultClient.Do(req)
+	if r2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong key, got %d", r2.StatusCode)
+	}
+	// Valid key -> 200 and last_used_at set.
+	req, _ = http.NewRequest(http.MethodGet, env.server.BaseURL()+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	r3, _ := http.DefaultClient.Do(req)
+	if r3.StatusCode != 200 {
+		t.Fatalf("expected 200 with valid key, got %d", r3.StatusCode)
+	}
+	stored, _ := env.store.GetAPIKey(k.ID)
+	if stored.LastUsedAt == "" {
+		t.Fatal("last_used_at not updated")
+	}
+
+	// Chat with key -> usage attributed to the key.
+	body, _ := json.Marshal(map[string]any{"model": "m", "messages": []any{map[string]any{"role": "user", "content": "hi"}}})
+	chatReq, _ := http.NewRequest(http.MethodPost, env.server.BaseURL()+"/v1/chat/completions", bytes.NewReader(body))
+	chatReq.Header.Set("Content-Type", "application/json")
+	chatReq.Header.Set("Authorization", "Bearer "+raw)
+	cResp, err := http.DefaultClient.Do(chatReq)
+	if err != nil || cResp.StatusCode != 200 {
+		t.Fatalf("chat with key failed: %v %v", err, cResp)
+	}
+	events, _ := env.store.ListUsageEvents(10)
+	if len(events) != 1 || events[0].APIKeyID != k.ID || events[0].APIKeyName != "School Management" {
+		t.Fatalf("usage not attributed: %+v", events)
+	}
+	// x-api-key header also accepted.
+	req, _ = http.NewRequest(http.MethodGet, env.server.BaseURL()+"/v1/models", nil)
+	req.Header.Set("x-api-key", raw)
+	r4, _ := http.DefaultClient.Do(req)
+	if r4.StatusCode != 200 {
+		t.Fatalf("x-api-key auth failed: %d", r4.StatusCode)
+	}
+
+	// Delete the key: usage attribution survives, key no longer works and the
+	// endpoint becomes open again (no keys left).
+	if err := env.store.DeleteAPIKey(k.ID); err != nil {
+		t.Fatal(err)
+	}
+	events, _ = env.store.ListUsageEvents(10)
+	if len(events) != 1 || events[0].APIKeyName != "School Management" {
+		t.Fatalf("usage attribution lost after key delete: %+v", events)
+	}
+	resp, _ = env.get(t, "/v1/models")
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected open endpoint after deleting all keys, got %d", resp.StatusCode)
 	}
 }
 

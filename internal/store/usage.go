@@ -34,6 +34,8 @@ type UsageEvent struct {
 	StreamError      string  `json:"streamError"`
 	Aborted          bool    `json:"aborted"`
 	CacheSavings     float64 `json:"cacheSavings"`
+	APIKeyID         int64   `json:"apiKeyId"`
+	APIKeyName       string  `json:"apiKeyName"`
 	DurationMS       int64   `json:"durationMs"`
 	CreatedAt        string  `json:"createdAt"`
 }
@@ -57,12 +59,14 @@ func (s *Store) InsertUsageEvent(e *UsageEvent) error {
 		request_id, provider_id, model_id, requested_model, endpoint, stream,
 		prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
 		user_messages, assistant_messages, system_messages, tool_calls,
-		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings, duration_ms, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings,
+		api_key_id, api_key_name, duration_ms, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.RequestID, nullableID(e.ProviderID), nullableID(e.ModelID), e.RequestedModel, e.Endpoint, boolInt(e.Stream),
 		e.PromptTokens, e.CompletionTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
 		e.UserMessages, e.AssistantMessages, e.SystemMessages, e.ToolCalls,
-		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings, e.DurationMS, e.CreatedAt)
+		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings,
+		nullableID(e.APIKeyID), e.APIKeyName, e.DurationMS, e.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -81,12 +85,14 @@ func (s *Store) insertRequestLog(e *UsageEvent) {
 		request_id, provider_id, model_id, requested_model, endpoint, stream,
 		prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
 		user_messages, assistant_messages, system_messages, tool_calls,
-		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings, duration_ms, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings,
+		api_key_id, api_key_name, duration_ms, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.RequestID, nullableID(e.ProviderID), nullableID(e.ModelID), e.RequestedModel, e.Endpoint, boolInt(e.Stream),
 		e.PromptTokens, e.CompletionTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
 		e.UserMessages, e.AssistantMessages, e.SystemMessages, e.ToolCalls,
-		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings, e.DurationMS, e.CreatedAt)
+		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings,
+		nullableID(e.APIKeyID), e.APIKeyName, e.DurationMS, e.CreatedAt)
 	if err != nil {
 		return
 	}
@@ -134,7 +140,8 @@ func (s *Store) ListRequestLogs(cursor int64, limit int) (RequestLogPage, error)
 		COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, ''), e.requested_model, e.endpoint, e.stream,
 		e.prompt_tokens, e.completion_tokens, e.cache_read_tokens, e.cache_write_tokens, e.reasoning_tokens, e.total_tokens,
 		e.user_messages, e.assistant_messages, e.system_messages, e.tool_calls,
-		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.cache_savings, e.duration_ms, e.created_at
+		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.cache_savings,
+		COALESCE(e.api_key_id, 0), e.api_key_name, e.duration_ms, e.created_at
 		FROM request_logs e
 		LEFT JOIN providers p ON p.id = e.provider_id
 		LEFT JOIN models m ON m.id = e.model_id`+filter+`
@@ -151,7 +158,8 @@ func (s *Store) ListRequestLogs(cursor int64, limit int) (RequestLogPage, error)
 			&e.ModelID, &e.ModelName, &e.RequestedModel, &e.Endpoint, &stream,
 			&e.PromptTokens, &e.CompletionTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.ReasoningTokens, &e.TotalTokens,
 			&e.UserMessages, &e.AssistantMessages, &e.SystemMessages, &e.ToolCalls,
-			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.CacheSavings, &e.DurationMS, &e.CreatedAt); err != nil {
+			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.CacheSavings,
+			&e.APIKeyID, &e.APIKeyName, &e.DurationMS, &e.CreatedAt); err != nil {
 			return RequestLogPage{}, err
 		}
 		e.Stream = stream != 0
@@ -260,7 +268,8 @@ func (s *Store) ListUsageEvents(limit int) ([]UsageEvent, error) {
 		COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, ''), e.requested_model, e.endpoint, e.stream,
 		e.prompt_tokens, e.completion_tokens, e.cache_read_tokens, e.cache_write_tokens, e.reasoning_tokens, e.total_tokens,
 		e.user_messages, e.assistant_messages, e.system_messages, e.tool_calls,
-		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.cache_savings, e.duration_ms, e.created_at
+		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.cache_savings,
+		COALESCE(e.api_key_id, 0), e.api_key_name, e.duration_ms, e.created_at
 		FROM usage_events e
 		LEFT JOIN providers p ON p.id = e.provider_id
 		LEFT JOIN models m ON m.id = e.model_id
@@ -277,7 +286,8 @@ func (s *Store) ListUsageEvents(limit int) ([]UsageEvent, error) {
 			&e.ModelID, &e.ModelName, &e.RequestedModel, &e.Endpoint, &stream,
 			&e.PromptTokens, &e.CompletionTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.ReasoningTokens, &e.TotalTokens,
 			&e.UserMessages, &e.AssistantMessages, &e.SystemMessages, &e.ToolCalls,
-			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.CacheSavings, &e.DurationMS, &e.CreatedAt); err != nil {
+			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.CacheSavings,
+			&e.APIKeyID, &e.APIKeyName, &e.DurationMS, &e.CreatedAt); err != nil {
 			return nil, err
 		}
 		e.Stream = stream != 0

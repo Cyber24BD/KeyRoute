@@ -4,6 +4,8 @@ import (
 	"embed"
 	"fmt"
 	"log"
+	"os"
+	"os/exec"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -59,8 +61,23 @@ func main() {
 		URL:       "/",
 	})
 
-	err = wailsApp.Run()
-	if err != nil {
+	// Native folder picker for the OpenCode project wizard.
+	folderPicker = func() (string, error) {
+		return wailsApp.Dialog.OpenFile().
+			CanChooseDirectories(true).
+			CanChooseFiles(false).
+			CanCreateDirectories(true).
+			SetTitle("Select project folder").
+			PromptForSingleSelection()
+	}
+	openFolder = func(folder string) error {
+		if _, err := os.Stat(folder); err != nil {
+			return fmt.Errorf("folder does not exist: %s", folder)
+		}
+		return exec.Command("explorer", folder).Start()
+	}
+
+	if err := wailsApp.Run(); err != nil {
 		fmt.Println("Error:", err)
 	}
 	select {

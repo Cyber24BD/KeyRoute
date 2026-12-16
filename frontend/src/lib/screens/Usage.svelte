@@ -1,22 +1,24 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as AppService from "../../../bindings/keyroute/appservice";
-  import type { UsageSummary } from "../../../bindings/keyroute/models";
+  import type { UsageSummary, APIKeyUsageRow } from "../../../bindings/keyroute/models";
   import PageHeader from "../components/PageHeader.svelte";
   import {
     RefreshCw, ArrowDownToLine, ArrowUpFromLine, Database, Coins, MessageSquare, Wrench,
-    Brain, BarChart3, TrendingUp, Wallet, Layers,
+    Brain, BarChart3, TrendingUp, Wallet, Layers, KeyRound,
   } from "lucide-svelte";
   import { formatCompact, formatCost, formatDate, formatNumber, errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
   let summary = $state<UsageSummary | null>(null);
+  let keyUsage = $state<APIKeyUsageRow[]>([]);
   let loading = $state(true);
 
   async function load() {
     loading = true;
     try {
       summary = await AppService.GetUsageSummary();
+      keyUsage = (await AppService.GetAPIKeyUsage()) ?? [];
     } catch (e) {
       toasts.error(errorMessage(e));
     } finally {
@@ -298,6 +300,45 @@
         </div>
       </section>
     </div>
+
+    <!-- Local API key usage -->
+    {#if keyUsage.length > 0}
+      <section class="card overflow-hidden">
+        <div class="flex items-start justify-between gap-4 border-b border-line px-6 py-5">
+          <div class="flex items-start gap-3">
+            <div class="flex h-9 w-9 items-center justify-center rounded-[8px] bg-infosoft text-info"><KeyRound size={17} /></div>
+            <div>
+              <h2 class="text-sm font-semibold tracking-[-0.01em]">Usage by local API key</h2>
+              <p class="mt-0.5 text-xs text-muted">Which project/key spent what. Names are kept as a snapshot, so history survives deleting a key.</p>
+            </div>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full">
+            <thead class="border-b border-line bg-surface2/60">
+              <tr>
+                <th class="th">API key</th><th class="th text-right">Requests</th><th class="th text-right">Input</th>
+                <th class="th text-right">Output</th><th class="th text-right">Cache read</th><th class="th text-right">Total tokens</th>
+                <th class="th text-right">Cost est.</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each keyUsage as k (k.apiKeyId + k.apiKeyName)}
+                <tr class="border-b border-line/70 last:border-0 hover:bg-surface2/40">
+                  <td class="td font-medium">{k.apiKeyName || "Unnamed key"}</td>
+                  <td class="td num text-right">{formatNumber(k.requests)}</td>
+                  <td class="td num text-right">{formatCompact(k.promptTokens)}</td>
+                  <td class="td num text-right">{formatCompact(k.completionTokens)}</td>
+                  <td class="td num text-right">{formatCompact(k.cacheReadTokens)}</td>
+                  <td class="td num text-right font-semibold">{formatCompact(k.totalTokens)}</td>
+                  <td class="td num text-right">{formatCost(k.costEstimate)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {/if}
 
     <!-- Recent requests -->
     <section class="card overflow-hidden">

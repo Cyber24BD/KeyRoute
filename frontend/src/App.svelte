@@ -10,6 +10,7 @@
     Sun,
     Moon,
     Zap,
+    Terminal,
   } from "lucide-svelte";
   import Logo from "./lib/components/Logo.svelte";
   import ToastHost from "./lib/components/ToastHost.svelte";
@@ -19,10 +20,11 @@
   import Models from "./lib/screens/Models.svelte";
   import Usage from "./lib/screens/Usage.svelte";
   import Logs from "./lib/screens/Logs.svelte";
+  import OpenCode from "./lib/screens/OpenCode.svelte";
   import Settings from "./lib/screens/Settings.svelte";
   import * as AppService from "../bindings/keyroute/appservice";
 
-  type Tab = "dashboard" | "providers" | "models" | "usage" | "logs" | "settings";
+  type Tab = "dashboard" | "providers" | "models" | "opencode" | "usage" | "logs" | "settings";
 
   const tabs = [
     { section: "Overview", items: [{ id: "dashboard", label: "Dashboard", icon: LayoutDashboard }] },
@@ -31,6 +33,7 @@
       items: [
         { id: "providers", label: "Providers", icon: KeyRound },
         { id: "models", label: "Models & Auto", icon: Route },
+        { id: "opencode", label: "OpenCode", icon: Terminal },
       ],
     },
     {
@@ -155,6 +158,8 @@
         <Providers />
       {:else if tab === "models"}
         <Models />
+      {:else if tab === "opencode"}
+        <OpenCode />
       {:else if tab === "usage"}
         <Usage />
       {:else if tab === "logs"}

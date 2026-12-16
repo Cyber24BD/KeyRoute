@@ -59,6 +59,7 @@ Last updated: 2026-12-16
 - [x] Reasoning/thinking parameter passthrough (OpenAI field passthrough)
 - [x] Fallback before first streamed token/byte
 - [ ] Follow-up local routes: `POST /v1/responses` and Anthropic `/v1/messages`
+- [x] Local API keys with per-project attribution and OpenCode `opencode.json` generation (OpenCode screen)
 
 ### M4 — Usage analytics & provider value
 - [x] Capture token usage (input/output/cache/reasoning)

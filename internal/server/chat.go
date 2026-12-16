@@ -27,6 +27,11 @@ type chatRequest struct {
 	model  string
 	needs  router.Needs
 	counts usage.MessageCounts
+	// apiKeyID/apiKeyName identify the local API key that authenticated the
+	// request, for per-key usage attribution. Zero/empty when keys are not
+	// enforced or the request came without one.
+	apiKeyID   int64
+	apiKeyName string
 }
 
 func decodeChatRequest(r *http.Request) (*chatRequest, error) {
@@ -121,6 +126,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusBadRequest, "model_not_found",
 			"no enabled model can serve this request (check providers, enabled models, and capability filters)")
 		return
+	}
+	if key := apiKeyFromContext(r.Context()); key != nil {
+		req.apiKeyID = key.ID
+		req.apiKeyName = key.Name
 	}
 
 	requestID := newRequestID()
@@ -548,6 +557,8 @@ func (s *Server) recordSuccess(
 		CacheSavings:      savings,
 		Currency:          cand.Model.Currency,
 		Status:            status,
+		APIKeyID:          req.apiKeyID,
+		APIKeyName:        req.apiKeyName,
 		DurationMS:        dur.Milliseconds(),
 	}
 	if streamInterrupted {
@@ -581,6 +592,8 @@ func (s *Server) recordFailure(req *chatRequest, requestID, endpoint string, att
 		Status:            "error",
 		ErrorCode:         code,
 		ErrorMessage:      msg,
+		APIKeyID:          req.apiKeyID,
+		APIKeyName:        req.apiKeyName,
 		DurationMS:        dur.Milliseconds(),
 	})
 }

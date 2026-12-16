@@ -27,8 +27,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if v != 7 {
-		t.Fatalf("schema version = %d, want 7", v)
+	if v != 8 {
+		t.Fatalf("schema version = %d, want 8", v)
 	}
 }
 

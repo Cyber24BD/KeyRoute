@@ -221,6 +221,37 @@ ALTER TABLE models ADD COLUMN auto_disabled_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE models ADD COLUMN auto_disable_reason TEXT NOT NULL DEFAULT '';
 `,
 	},
+	{
+		version: 8,
+		name:    "local api keys, projects and per-key attribution",
+		sql: `
+CREATE TABLE IF NOT EXISTS api_keys (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	prefix TEXT NOT NULL DEFAULT '',
+	key_ref TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	created_at TEXT NOT NULL,
+	last_used_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	folder TEXT NOT NULL,
+	api_key_id INTEGER,
+	default_model TEXT NOT NULL DEFAULT 'auto',
+	model_ids TEXT NOT NULL DEFAULT '[]',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+ALTER TABLE usage_events ADD COLUMN api_key_id INTEGER;
+ALTER TABLE usage_events ADD COLUMN api_key_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE request_logs ADD COLUMN api_key_id INTEGER;
+ALTER TABLE request_logs ADD COLUMN api_key_name TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.

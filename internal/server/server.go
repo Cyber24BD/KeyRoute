@@ -17,7 +17,8 @@ import (
 	"keyroute/internal/store"
 )
 
-// KeyResolver resolves the API key for a provider.
+// KeyResolver resolves secrets by reference: provider API keys and local
+// API-key secrets both live in the secrets manager (KeyRef field).
 type KeyResolver interface {
 	APIKey(p store.Provider) (string, error)
 }
@@ -80,9 +81,9 @@ func New(opts Options) *Server {
 
 func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.HandleFunc("GET /v1/models", s.handleListModels)
-	mux.HandleFunc("GET /v1/models/{id}", s.handleGetModel)
-	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+	mux.HandleFunc("GET /v1/models", s.requireKey(s.handleListModels))
+	mux.HandleFunc("GET /v1/models/{id}", s.requireKey(s.handleGetModel))
+	mux.HandleFunc("POST /v1/chat/completions", s.requireKey(s.handleChatCompletions))
 	mux.HandleFunc("GET /", s.handleRoot)
 }
 

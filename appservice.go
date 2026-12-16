@@ -318,6 +318,36 @@ func (s *AppService) RequestLogCap() int {
 	return store.MaxRequestLogs
 }
 
+// APIKeyUsageRow is a per-local-API-key analytics row for the Usage screen.
+type APIKeyUsageRow struct {
+	APIKeyID         int64   `json:"apiKeyId"`
+	APIKeyName       string  `json:"apiKeyName"`
+	Requests         int64   `json:"requests"`
+	PromptTokens     int64   `json:"promptTokens"`
+	CompletionTokens int64   `json:"completionTokens"`
+	CacheReadTokens  int64   `json:"cacheReadTokens"`
+	TotalTokens      int64   `json:"totalTokens"`
+	CostEstimate     float64 `json:"costEstimate"`
+}
+
+// GetAPIKeyUsage returns lifetime usage grouped by local API key (name is a
+// snapshot, so deleted keys keep their history).
+func (s *AppService) GetAPIKeyUsage() ([]APIKeyUsageRow, error) {
+	rows, err := s.runtime.Store.UsageByAPIKey()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]APIKeyUsageRow, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, APIKeyUsageRow{
+			APIKeyID: r.APIKeyID, APIKeyName: r.APIKeyName, Requests: r.Requests,
+			PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens,
+			CacheReadTokens: r.CacheReadTokens, TotalTokens: r.TotalTokens, CostEstimate: r.CostEstimate,
+		})
+	}
+	return out, nil
+}
+
 // ListRequestLogs returns a newest-first page of the rolling request logs.
 // Pass cursor 0 for the first page, then the previous page's nextCursor.
 func (s *AppService) ListRequestLogs(cursor int64, limit int) (store.RequestLogPage, error) {
