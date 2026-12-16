@@ -92,6 +92,24 @@ func Cost(m store.Model, u providers.Usage) float64 {
 	return cost
 }
 
+// CacheSavings computes how much money cached prompt tokens saved compared
+// with paying the full input price for them. It is zero when cache-read
+// tokens were not reported or no discount applies.
+func CacheSavings(m store.Model, u providers.Usage) float64 {
+	const perMillion = 1_000_000.0
+	if u.CacheReadTokens <= 0 || m.InputPrice <= 0 {
+		return 0
+	}
+	discount := m.InputPrice - m.CacheReadPrice
+	if m.CacheReadPrice <= 0 {
+		discount = m.InputPrice
+	}
+	if discount <= 0 {
+		return 0
+	}
+	return float64(u.CacheReadTokens) * discount / perMillion
+}
+
 // ExtractUsage parses token usage from a non-streaming OpenAI response body.
 func ExtractUsage(body []byte) providers.Usage {
 	var probe struct {

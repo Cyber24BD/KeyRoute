@@ -44,7 +44,7 @@ Last updated: 2026-12-16
 - [x] Enable/disable models
 - [x] Priority ordering
 - [x] Per-model settings (vision, thinking, context, output, thinking level, pricing)
-- [ ] Auto-detect capabilities from metadata/catalog + manual override (manual overrides done; catalog auto-detect pending)
+- [x] Auto-detect capabilities from metadata/catalog + manual override
 - [x] Provider credit/top-up tracking
 
 ### M3 — Proxy & auto router
@@ -68,7 +68,7 @@ Last updated: 2026-12-16
 - [x] Per-provider and per-model breakdown
 - [x] Time-series charts (30-day bar chart)
 - [x] Provider value comparison (credits vs spend, tokens per dollar)
-- [ ] Cache hit rate and savings
+- [x] Cache hit rate and savings
 
 ### M5 — UI polish
 - [x] Dashboard screen

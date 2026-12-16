@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -50,46 +51,144 @@ func doModelRequest(req *http.Request) ([]DiscoveredModel, error) {
 	return parseModelList(body)
 }
 
-func parseModelList(body []byte) ([]DiscoveredModel, error) {
-	type modelEntry struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		DisplayName string `json:"display_name"`
-		DisplayName2 string `json:"displayName"`
-	}
-	normalize := func(entries []modelEntry) []DiscoveredModel {
-		seen := map[string]bool{}
-		var out []DiscoveredModel
-		for _, e := range entries {
-			id := strings.TrimSpace(e.ID)
-			if id == "" {
-				id = strings.TrimSpace(e.Name)
-			}
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			display := e.DisplayName
-			if display == "" {
-				display = e.DisplayName2
-			}
-			if display == "" {
-				display = e.Name
-			}
-			if display == id {
-				display = ""
-			}
-			out = append(out, DiscoveredModel{ID: id, DisplayName: display})
-		}
-		return out
-	}
+type modelEntry struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	DisplayName2 string `json:"displayName"`
 
+	// Rich metadata fields (OpenRouter, some gateways)
+	ContextLength int `json:"context_length"`
+	TopProvider   *struct {
+		ContextLength       int `json:"context_length"`
+		MaxCompletionTokens int `json:"max_completion_tokens"`
+	} `json:"top_provider"`
+	Architecture *struct {
+		Modality        string   `json:"modality"`
+		InputModalities []string `json:"input_modalities"`
+	} `json:"architecture"`
+	SupportedParameters []string    `json:"supported_parameters"`
+	Pricing             *pricingRaw `json:"pricing"`
+}
+
+type pricingRaw struct {
+	Prompt         floatOrString `json:"prompt"`
+	Completion     floatOrString `json:"completion"`
+	CacheRead      floatOrString `json:"input_cache_read"`
+	CacheWrite     floatOrString `json:"input_cache_write"`
+}
+
+// floatOrString accepts either JSON numbers or numeric strings (OpenRouter
+// returns pricing as strings).
+type floatOrString float64
+
+func (f *floatOrString) UnmarshalJSON(data []byte) error {
+	s := strings.Trim(string(data), `"`)
+	if s == "" || s == "null" {
+		*f = 0
+		return nil
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		*f = 0
+		return nil
+	}
+	*f = floatOrString(v)
+	return nil
+}
+
+func normalizeEntries(entries []modelEntry) []DiscoveredModel {
+	seen := map[string]bool{}
+	var out []DiscoveredModel
+	for _, e := range entries {
+		id := strings.TrimSpace(e.ID)
+		if id == "" {
+			id = strings.TrimSpace(e.Name)
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		display := e.DisplayName
+		if display == "" {
+			display = e.DisplayName2
+		}
+		if display == "" {
+			display = e.Name
+		}
+		if display == id {
+			display = ""
+		}
+		dm := DiscoveredModel{ID: id, DisplayName: display}
+		meta := &dm.Metadata
+		if e.ContextLength > 0 {
+			meta.ContextLength = e.ContextLength
+		}
+		if e.TopProvider != nil {
+			if e.TopProvider.ContextLength > 0 {
+				meta.ContextLength = e.TopProvider.ContextLength
+			}
+			if e.TopProvider.MaxCompletionTokens > 0 {
+				meta.OutputLength = e.TopProvider.MaxCompletionTokens
+			}
+		}
+		if e.Architecture != nil {
+			if strings.Contains(e.Architecture.Modality, "image") {
+				v := true
+				meta.Vision = &v
+			}
+			for _, m := range e.Architecture.InputModalities {
+				if m == "image" {
+					v := true
+					meta.Vision = &v
+				}
+			}
+		}
+		if len(e.SupportedParameters) > 0 {
+			hasTools := false
+			hasReasoning := false
+			for _, p := range e.SupportedParameters {
+				switch p {
+				case "tools", "tool_choice", "function_call":
+					hasTools = true
+				case "reasoning", "include_reasoning":
+					hasReasoning = true
+				}
+			}
+			t := hasTools
+			meta.Tools = &t
+			if hasReasoning {
+				r := true
+				meta.Thinking = &r
+			}
+		}
+		if e.Pricing != nil {
+			// OpenRouter-style pricing is USD per token; convert to per 1M.
+			if e.Pricing.Prompt > 0 {
+				meta.InputPrice = float64(e.Pricing.Prompt) * 1_000_000
+			}
+			if e.Pricing.Completion > 0 {
+				meta.OutputPrice = float64(e.Pricing.Completion) * 1_000_000
+			}
+			if e.Pricing.CacheRead > 0 {
+				meta.CacheReadPrice = float64(e.Pricing.CacheRead) * 1_000_000
+			}
+			if e.Pricing.CacheWrite > 0 {
+				meta.CacheWritePrice = float64(e.Pricing.CacheWrite) * 1_000_000
+			}
+		}
+		out = append(out, dm)
+	}
+	return out
+}
+
+func parseModelList(body []byte) ([]DiscoveredModel, error) {
 	// Common shape: {"data":[{...}]} (OpenAI, Anthropic, many gateways)
 	var withData struct {
 		Data []modelEntry `json:"data"`
 	}
 	if err := json.Unmarshal(body, &withData); err == nil && len(withData.Data) > 0 {
-		return normalize(withData.Data), nil
+		return normalizeEntries(withData.Data), nil
 	}
 
 	// Alternate shape: {"models":[{...}]}
@@ -97,13 +196,13 @@ func parseModelList(body []byte) ([]DiscoveredModel, error) {
 		Models []modelEntry `json:"models"`
 	}
 	if err := json.Unmarshal(body, &withModels); err == nil && len(withModels.Models) > 0 {
-		return normalize(withModels.Models), nil
+		return normalizeEntries(withModels.Models), nil
 	}
 
 	// Raw array shape: [{...}]
 	var arr []modelEntry
 	if err := json.Unmarshal(body, &arr); err == nil && len(arr) > 0 {
-		return normalize(arr), nil
+		return normalizeEntries(arr), nil
 	}
 
 	// Some gateways return {"data":{"models":[...]}}
@@ -113,7 +212,7 @@ func parseModelList(body []byte) ([]DiscoveredModel, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &nested); err == nil && len(nested.Data.Models) > 0 {
-		return normalize(nested.Data.Models), nil
+		return normalizeEntries(nested.Data.Models), nil
 	}
 
 	// Empty but valid list response.

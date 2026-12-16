@@ -56,6 +56,22 @@ func TestCostCalculation(t *testing.T) {
 	}
 }
 
+func TestCacheSavings(t *testing.T) {
+	m := store.Model{InputPrice: 2.0, CacheReadPrice: 0.5}
+	u := providers.Usage{PromptTokens: 1_000_000, CacheReadTokens: 400_000}
+	// Saved = 400k * (2.0 - 0.5) / 1M = 0.6
+	got := CacheSavings(m, u)
+	if diff := got - 0.6; diff > 1e-9 || diff < -1e-9 {
+		t.Fatalf("savings = %v, want 0.6", got)
+	}
+	if CacheSavings(store.Model{InputPrice: 2.0, CacheReadPrice: 2.0}, u) != 0 {
+		t.Fatal("expected zero savings when cache price equals input price")
+	}
+	if CacheSavings(m, providers.Usage{}) != 0 {
+		t.Fatal("expected zero savings without cache tokens")
+	}
+}
+
 func TestStreamAccumulator(t *testing.T) {
 	acc := &StreamAccumulator{}
 	acc.Add([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"get_weather","arguments":""}}]}}]}`))

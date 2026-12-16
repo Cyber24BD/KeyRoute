@@ -50,7 +50,9 @@
       <div class="card p-4">
         <div class="label">Cache tokens (read / write)</div>
         <div class="text-2xl font-bold">{formatCompact(summary.totals.cacheReadTokens)}</div>
-        <div class="mt-1 text-xs text-slate-500">{formatNumber(summary.totals.cacheWriteTokens)} cache write</div>
+        <div class="mt-1 text-xs text-slate-500">
+          {formatNumber(summary.totals.cacheWriteTokens)} write · saved {formatCost(summary.totals.cacheSavings)}
+        </div>
       </div>
       <div class="card p-4">
         <div class="label">Estimated total spend</div>
@@ -91,6 +93,8 @@
               <th class="th text-right">Requests</th>
               <th class="th text-right">Tokens</th>
               <th class="th text-right">Cache read</th>
+              <th class="th text-right">Hit rate</th>
+              <th class="th text-right">Cache saved</th>
               <th class="th text-right">Credits</th>
               <th class="th text-right">Spent est.</th>
               <th class="th text-right">Remaining</th>
@@ -104,6 +108,8 @@
                 <td class="td text-right">{formatNumber(p.requests)}</td>
                 <td class="td text-right">{formatCompact(p.totalTokens)}</td>
                 <td class="td text-right">{formatCompact(p.cacheReadTokens)}</td>
+                <td class="td text-right">{p.cacheHitRate > 0 ? (p.cacheHitRate * 100).toFixed(1) + "%" : "—"}</td>
+                <td class="td text-right">{formatCost(p.cacheSavings)}</td>
                 <td class="td text-right">{formatCost(p.credits)}</td>
                 <td class="td text-right">{formatCost(p.costEstimate)}</td>
                 <td class="td text-right {p.remainingEstimate < 0 ? 'text-red-600 dark:text-red-400' : ''}">{formatCost(p.remainingEstimate)}</td>

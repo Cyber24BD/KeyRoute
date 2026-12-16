@@ -122,6 +122,13 @@ ALTER TABLE usage_events ADD COLUMN stream_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE usage_events ADD COLUMN aborted INTEGER NOT NULL DEFAULT 0;
 `,
 	},
+	{
+		version: 3,
+		name:    "cache savings",
+		sql: `
+ALTER TABLE usage_events ADD COLUMN cache_savings REAL NOT NULL DEFAULT 0;
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.

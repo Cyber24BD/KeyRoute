@@ -191,6 +191,10 @@ func TestAutoFallbackNonStream(t *testing.T) {
 	if e.CostEstimate < 0.000139 || e.CostEstimate > 0.000141 {
 		t.Fatalf("cost = %v, want ~0.00014", e.CostEstimate)
 	}
+	// Cache savings: 40 cached tokens * (input $1 - cache $0) / 1M = 0.00004
+	if e.CacheSavings < 0.000039 || e.CacheSavings > 0.000041 {
+		t.Fatalf("cache savings = %v, want ~0.00004", e.CacheSavings)
+	}
 	if e.UserMessages != 1 {
 		t.Fatalf("user messages = %d, want 1", e.UserMessages)
 	}
@@ -442,5 +446,69 @@ func TestDiscoveryParse(t *testing.T) {
 	models, _ := env.store.ListModels(p.ID)
 	if len(models) != 2 {
 		t.Fatalf("expected 2 stored models, got %d", len(models))
+	}
+}
+
+func TestDiscoveryAutoDetectsCapabilities(t *testing.T) {
+	env := newEnv(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"object": "list",
+			"data": [
+				{"id": "deepseek-reasoner", "context_length": 131072, "top_provider": {"max_completion_tokens": 64000}},
+				{"id": "claude-sonnet-4-20250514"},
+				{"id": "text-embedding-3-small"},
+				{
+					"id": "openrouter/custom-vision",
+					"context_length": 200000,
+					"architecture": {"input_modalities": ["text", "image"]},
+					"supported_parameters": ["tools", "reasoning"],
+					"pricing": {"prompt": "0.000001", "completion": "0.000004"}
+				}
+			]
+		}`))
+	}))
+	defer upstream.Close()
+
+	p, err := env.managers.Create(providers.ProviderInput{Name: "Detect", Protocol: "openai", BaseURL: upstream.URL + "/v1", APIKey: "k", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := env.managers.SyncModels(t.Context(), p.ID); err != nil {
+		t.Fatal(err)
+	}
+	models, _ := env.store.ListModels(p.ID)
+	byID := map[string]store.Model{}
+	for _, m := range models {
+		byID[m.UpstreamModelID] = m
+	}
+	reasoner := byID["deepseek-reasoner"]
+	if !reasoner.SupportsThinking || reasoner.ContextLimit != 131072 || reasoner.OutputLimit != 64000 {
+		t.Fatalf("reasoner detection failed: %+v", reasoner)
+	}
+	if reasoner.InputPrice <= 0 || reasoner.OutputPrice <= 0 {
+		t.Fatalf("reasoner should have catalog pricing: %+v", reasoner)
+	}
+	claude := byID["claude-sonnet-4-20250514"]
+	if !claude.SupportsVision || !claude.SupportsThinking || claude.ContextLimit != 200000 {
+		t.Fatalf("claude detection failed: %+v", claude)
+	}
+	embed := byID["text-embedding-3-small"]
+	if embed.SupportsTools {
+		t.Fatalf("embedding model should have tools disabled: %+v", embed)
+	}
+	custom := byID["openrouter/custom-vision"]
+	if !custom.SupportsVision || !custom.SupportsThinking || !custom.SupportsTools || custom.ContextLimit != 200000 {
+		t.Fatalf("provider metadata detection failed: %+v", custom)
+	}
+	if custom.InputPrice < 0.99 || custom.InputPrice > 1.01 || custom.OutputPrice < 3.99 || custom.OutputPrice > 4.01 {
+		t.Fatalf("openrouter pricing conversion failed: %+v", custom)
+	}
+	if custom.MetadataSource != "provider_metadata" {
+		t.Fatalf("metadata source = %q", custom.MetadataSource)
 	}
 }

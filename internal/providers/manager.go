@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"keyroute/internal/discovery"
 	"keyroute/internal/secrets"
 	"keyroute/internal/store"
 )
@@ -182,8 +183,9 @@ func (m *Manager) Delete(id int64) error {
 
 // DiscoveredModel describes a model returned by a provider's model listing.
 type DiscoveredModel struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"displayName,omitempty"`
+	ID          string           `json:"id"`
+	DisplayName string           `json:"displayName,omitempty"`
+	Metadata    discovery.Metadata `json:"-"`
 }
 
 // FetchModels calls the provider's model listing endpoint.
@@ -259,12 +261,23 @@ func (m *Manager) SyncModels(ctx context.Context, id int64) ([]DiscoveredModel, 
 		if name == "" {
 			name = dm.ID
 		}
+		det := discovery.Detect(dm.ID, dm.Metadata)
 		_, created, err := m.store.UpsertModel(&store.Model{
-			ProviderID:      p.ID,
-			UpstreamModelID: dm.ID,
-			DisplayName:     name,
-			Enabled:         true,
-			MetadataSource:  "discovered",
+			ProviderID:       p.ID,
+			UpstreamModelID:  dm.ID,
+			DisplayName:      name,
+			Enabled:          true,
+			SupportsVision:   det.Vision,
+			SupportsThinking: det.Thinking,
+			SupportsTools:    det.Tools,
+			ContextLimit:     det.Context,
+			OutputLimit:      det.Output,
+			InputPrice:       det.InputPrice,
+			OutputPrice:      det.OutputPrice,
+			CacheReadPrice:   det.CacheRead,
+			CacheWritePrice:  det.CacheWrite,
+			Currency:         "USD",
+			MetadataSource:   det.Source,
 		})
 		if err != nil {
 			return models, added, err

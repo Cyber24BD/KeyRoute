@@ -33,6 +33,7 @@ type UsageEvent struct {
 	ErrorMessage     string  `json:"errorMessage"`
 	StreamError      string  `json:"streamError"`
 	Aborted          bool    `json:"aborted"`
+	CacheSavings     float64 `json:"cacheSavings"`
 	DurationMS       int64   `json:"durationMs"`
 	CreatedAt        string  `json:"createdAt"`
 }
@@ -49,12 +50,12 @@ func (s *Store) InsertUsageEvent(e *UsageEvent) error {
 		request_id, provider_id, model_id, requested_model, endpoint, stream,
 		prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
 		user_messages, assistant_messages, system_messages, tool_calls,
-		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, duration_ms, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings, duration_ms, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.RequestID, nullableID(e.ProviderID), nullableID(e.ModelID), e.RequestedModel, e.Endpoint, boolInt(e.Stream),
 		e.PromptTokens, e.CompletionTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
 		e.UserMessages, e.AssistantMessages, e.SystemMessages, e.ToolCalls,
-		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.DurationMS, e.CreatedAt)
+		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings, e.DurationMS, e.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -146,7 +147,7 @@ func (s *Store) ListUsageEvents(limit int) ([]UsageEvent, error) {
 		COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, ''), e.requested_model, e.endpoint, e.stream,
 		e.prompt_tokens, e.completion_tokens, e.cache_read_tokens, e.cache_write_tokens, e.reasoning_tokens, e.total_tokens,
 		e.user_messages, e.assistant_messages, e.system_messages, e.tool_calls,
-		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.duration_ms, e.created_at
+		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.cache_savings, e.duration_ms, e.created_at
 		FROM usage_events e
 		LEFT JOIN providers p ON p.id = e.provider_id
 		LEFT JOIN models m ON m.id = e.model_id
@@ -163,7 +164,7 @@ func (s *Store) ListUsageEvents(limit int) ([]UsageEvent, error) {
 			&e.ModelID, &e.ModelName, &e.RequestedModel, &e.Endpoint, &stream,
 			&e.PromptTokens, &e.CompletionTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.ReasoningTokens, &e.TotalTokens,
 			&e.UserMessages, &e.AssistantMessages, &e.SystemMessages, &e.ToolCalls,
-			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.DurationMS, &e.CreatedAt); err != nil {
+			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.CacheSavings, &e.DurationMS, &e.CreatedAt); err != nil {
 			return nil, err
 		}
 		e.Stream = stream != 0
@@ -189,6 +190,7 @@ type Totals struct {
 	SystemMessages    int64   `json:"systemMessages"`
 	ToolCalls         int64   `json:"toolCalls"`
 	CostEstimate      float64 `json:"costEstimate"`
+	CacheSavings      float64 `json:"cacheSavings"`
 }
 
 // Totals computes lifetime totals across all usage events.
@@ -208,10 +210,11 @@ func (s *Store) Totals() (Totals, error) {
 		COALESCE(SUM(assistant_messages), 0),
 		COALESCE(SUM(system_messages), 0),
 		COALESCE(SUM(tool_calls), 0),
-		COALESCE(SUM(cost_estimate), 0)
+		COALESCE(SUM(cost_estimate), 0),
+		COALESCE(SUM(cache_savings), 0)
 		FROM usage_events`).Scan(&t.Requests, &t.Successful, &t.Failed,
 		&t.PromptTokens, &t.CompletionTokens, &t.CacheReadTokens, &t.CacheWriteTokens, &t.ReasoningTokens, &t.TotalTokens,
-		&t.UserMessages, &t.AssistantMessages, &t.SystemMessages, &t.ToolCalls, &t.CostEstimate)
+		&t.UserMessages, &t.AssistantMessages, &t.SystemMessages, &t.ToolCalls, &t.CostEstimate, &t.CacheSavings)
 	if err != nil && err != sql.ErrNoRows {
 		return t, err
 	}
@@ -231,6 +234,8 @@ type ProviderUsage struct {
 	Credits           float64 `json:"credits"`
 	RemainingEstimate float64 `json:"remainingEstimate"`
 	TokensPerDollar   float64 `json:"tokensPerDollar"`
+	CacheHitRate      float64 `json:"cacheHitRate"`
+	CacheSavings      float64 `json:"cacheSavings"`
 }
 
 // UsageByProvider returns per-provider aggregates joined with credits.
@@ -238,12 +243,13 @@ func (s *Store) UsageByProvider() ([]ProviderUsage, error) {
 	rows, err := s.db.Query(`SELECT p.id, p.name,
 		COALESCE(u.requests, 0), COALESCE(u.prompt_tokens, 0), COALESCE(u.completion_tokens, 0),
 		COALESCE(u.cache_read_tokens, 0), COALESCE(u.total_tokens, 0), COALESCE(u.cost, 0),
-		COALESCE(c.credits, 0)
+		COALESCE(c.credits, 0), COALESCE(u.cache_savings, 0)
 		FROM providers p
 		LEFT JOIN (
 			SELECT provider_id, COUNT(*) requests, SUM(prompt_tokens) prompt_tokens,
 				SUM(completion_tokens) completion_tokens, SUM(cache_read_tokens) cache_read_tokens,
-				SUM(total_tokens) total_tokens, SUM(cost_estimate) cost
+				SUM(total_tokens) total_tokens, SUM(cost_estimate) cost,
+				SUM(cache_savings) cache_savings
 			FROM usage_events GROUP BY provider_id
 		) u ON u.provider_id = p.id
 		LEFT JOIN (
@@ -258,8 +264,11 @@ func (s *Store) UsageByProvider() ([]ProviderUsage, error) {
 	for rows.Next() {
 		var u ProviderUsage
 		if err := rows.Scan(&u.ProviderID, &u.ProviderName, &u.Requests, &u.PromptTokens, &u.CompletionTokens,
-			&u.CacheReadTokens, &u.TotalTokens, &u.CostEstimate, &u.Credits); err != nil {
+			&u.CacheReadTokens, &u.TotalTokens, &u.CostEstimate, &u.Credits, &u.CacheSavings); err != nil {
 			return nil, err
+		}
+		if u.PromptTokens > 0 {
+			u.CacheHitRate = float64(u.CacheReadTokens) / float64(u.PromptTokens)
 		}
 		u.RemainingEstimate = u.Credits - u.CostEstimate
 		if u.Credits > 0 {

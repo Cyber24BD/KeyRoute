@@ -276,6 +276,7 @@ func (s *Server) recordSuccess(
 		return
 	}
 	cost := usage.Cost(cand.Model, u)
+	savings := usage.CacheSavings(cand.Model, u)
 	status := "success"
 	if streamInterrupted {
 		status = "error"
@@ -298,6 +299,7 @@ func (s *Server) recordSuccess(
 		SystemMessages:    req.counts.System,
 		ToolCalls:         req.counts.ToolCalls + responseToolCalls,
 		CostEstimate:      cost,
+		CacheSavings:      savings,
 		Currency:          cand.Model.Currency,
 		Status:            status,
 		DurationMS:        dur.Milliseconds(),
