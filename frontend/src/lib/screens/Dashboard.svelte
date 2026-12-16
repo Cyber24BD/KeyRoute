@@ -2,6 +2,11 @@
   import { onMount } from "svelte";
   import * as AppService from "../../../bindings/keyroute/appservice";
   import type { Status } from "../../../bindings/keyroute/models";
+  import PageHeader from "../components/PageHeader.svelte";
+  import {
+    Copy, Check, RefreshCw, KeyRound, Route, ChartColumn, ScrollText,
+    Activity, Coins, Zap, MessageSquare, Wrench, ArrowUpRight, Database, ShieldCheck, CircleDot,
+  } from "lucide-svelte";
   import { formatCompact, formatCost, formatNumber, errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
@@ -35,102 +40,170 @@
   onMount(refresh);
 </script>
 
-<div class="space-y-6">
-  <div class="flex items-center justify-between">
-    <div>
-      <h1 class="text-2xl font-bold tracking-tight">Dashboard</h1>
-      <p class="text-sm text-slate-500 dark:text-slate-400">Local endpoint status and lifetime usage at a glance.</p>
-    </div>
-    <button class="btn-secondary" onclick={refresh} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
-  </div>
+<PageHeader eyebrow="Overview" title="Dashboard" subtitle="Your local OpenAI-compatible endpoint and lifetime usage at a glance.">
+  {#snippet actions()}
+    <button class="btn-secondary" onclick={refresh} disabled={loading}>
+      <RefreshCw size={15} class={loading ? "animate-spin" : ""} /> Refresh
+    </button>
+  {/snippet}
+</PageHeader>
 
-  {#if status}
-    <div class="card p-5">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div class="label">OpenAI-compatible local endpoint</div>
+{#if status}
+  <div class="space-y-5">
+    <!-- Endpoint hero -->
+    <section class="card relative overflow-hidden p-6">
+      <div class="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-accentsoft/70 blur-2xl"></div>
+      <div class="relative flex flex-wrap items-center justify-between gap-5">
+        <div class="min-w-0">
           <div class="flex items-center gap-2">
-            <code class="rounded-lg bg-slate-100 px-3 py-1.5 text-base font-semibold text-indigo-700 dark:bg-slate-800 dark:text-indigo-300">
-              {status.openaiBaseUrl}
-            </code>
-            <button class="btn-secondary" onclick={copyEndpoint}>{copied ? "Copied!" : "Copy"}</button>
+            <span class="eyebrow">OpenAI-compatible endpoint</span>
+            <span class="chip-ok"><CircleDot size={11} /> live</span>
           </div>
-          <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Point coding agents here. Send model <code class="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">auto</code> to use priority fallback,
-            or pick an enabled model ID from <code class="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">/v1/models</code>.
+          <div class="mt-2.5 flex flex-wrap items-center gap-2">
+            <code class="rounded-xl border border-line bg-surface2 px-3.5 py-2 font-mono text-[15px] font-medium text-ink">{status.openaiBaseUrl}</code>
+            <button class="btn-secondary !h-10" onclick={copyEndpoint}>
+              {#if copied}<Check size={15} class="text-ok" /> Copied{:else}<Copy size={15} /> Copy{/if}
+            </button>
+          </div>
+          <p class="mt-3 max-w-xl text-[13px] leading-relaxed text-muted">
+            Point coding agents at this URL. Send model <code class="rounded-md bg-surface2 px-1.5 py-0.5 font-mono text-[12px] text-ink2">auto</code>
+            for priority fallback, or choose an enabled model from <code class="rounded-md bg-surface2 px-1.5 py-0.5 font-mono text-[12px] text-ink2">/v1/models</code>.
           </p>
         </div>
-        <div class="flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-          <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
-          Server running on port {status.port}
+        <div class="flex flex-col items-end gap-1.5 text-right">
+          <div class="text-4xl font-semibold tracking-[-0.04em] num">{status.port}</div>
+          <div class="text-[11px] font-medium uppercase tracking-[0.14em] text-muted">port · 127.0.0.1</div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-      <div class="card p-4">
-        <div class="label">Requests</div>
-        <div class="text-2xl font-bold">{formatNumber(status.totals.requests)}</div>
-        <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          {status.totals.successful} ok · {status.totals.failed} failed
-        </div>
-      </div>
-      <div class="card p-4">
-        <div class="label">Total tokens</div>
-        <div class="text-2xl font-bold">{formatCompact(status.totals.totalTokens)}</div>
-        <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          {formatCompact(status.totals.promptTokens)} in · {formatCompact(status.totals.completionTokens)} out
-        </div>
-      </div>
-      <div class="card p-4">
-        <div class="label">Estimated spend</div>
-        <div class="text-2xl font-bold">{formatCost(status.totals.costEstimate)}</div>
-        <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-          {formatCompact(status.totals.cacheReadTokens)} cache-read tokens
-        </div>
-      </div>
-      <div class="card p-4">
-        <div class="label">Auto candidates</div>
-        <div class="text-2xl font-bold">{status.autoCandidates}</div>
-        <div class="mt-1 text-xs text-slate-500 dark:text-slate-400">enabled models in priority order</div>
-      </div>
-    </div>
-
-    <div class="grid gap-4 md:grid-cols-2">
+    <!-- KPI grid -->
+    <section class="grid grid-cols-2 gap-4 lg:grid-cols-4">
       <div class="card p-5">
-        <h2 class="mb-3 text-sm font-semibold">Messages & tool calls</h2>
-        <dl class="grid grid-cols-2 gap-4 text-sm">
-          <div><dt class="text-slate-500 dark:text-slate-400">User messages</dt><dd class="text-xl font-semibold">{formatNumber(status.totals.userMessages)}</dd></div>
-          <div><dt class="text-slate-500 dark:text-slate-400">Assistant messages</dt><dd class="text-xl font-semibold">{formatNumber(status.totals.assistantMessages)}</dd></div>
-          <div><dt class="text-slate-500 dark:text-slate-400">System messages</dt><dd class="text-xl font-semibold">{formatNumber(status.totals.systemMessages)}</dd></div>
-          <div><dt class="text-slate-500 dark:text-slate-400">Tool calls</dt><dd class="text-xl font-semibold">{formatNumber(status.totals.toolCalls)}</dd></div>
-        </dl>
-      </div>
-      <div class="card p-5">
-        <h2 class="mb-3 text-sm font-semibold">Quick actions</h2>
-        <div class="flex flex-col gap-2">
-          <button class="btn-secondary justify-start" onclick={() => onNavigate("providers")}>⚿ Add or manage providers</button>
-          <button class="btn-secondary justify-start" onclick={() => onNavigate("models")}>⇅ Enable models & set auto priority</button>
-          <button class="btn-secondary justify-start" onclick={() => onNavigate("usage")}>▤ View usage & value analysis</button>
+        <div class="flex items-center justify-between">
+          <span class="eyebrow">Requests</span>
+          <Activity size={16} class="text-muted" />
+        </div>
+        <div class="num mt-3 text-[30px] font-semibold leading-none">{formatNumber(status.totals.requests)}</div>
+        <div class="mt-2.5 flex items-center gap-3 text-xs text-muted">
+          <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-ok"></span>{status.totals.successful} ok</span>
+          <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-bad"></span>{status.totals.failed} failed</span>
         </div>
       </div>
+
+      <div class="card p-5">
+        <div class="flex items-center justify-between">
+          <span class="eyebrow">Total tokens</span>
+          <Zap size={16} class="text-muted" />
+        </div>
+        <div class="num mt-3 text-[30px] font-semibold leading-none">{formatCompact(status.totals.totalTokens)}</div>
+        <div class="mt-2.5 text-xs text-muted">
+          <span class="num">{formatCompact(status.totals.promptTokens)}</span> in · <span class="num">{formatCompact(status.totals.completionTokens)}</span> out
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <div class="flex items-center justify-between">
+          <span class="eyebrow">Estimated spend</span>
+          <Coins size={16} class="text-muted" />
+        </div>
+        <div class="num mt-3 text-[30px] font-semibold leading-none">{formatCost(status.totals.costEstimate)}</div>
+        <div class="mt-2.5 text-xs text-muted">
+          saved <span class="num text-ok">{formatCost(status.totals.cacheSavings)}</span> via cache
+        </div>
+      </div>
+
+      <div class="card p-5">
+        <div class="flex items-center justify-between">
+          <span class="eyebrow">Auto candidates</span>
+          <Route size={16} class="text-muted" />
+        </div>
+        <div class="num mt-3 text-[30px] font-semibold leading-none">{status.autoCandidates}</div>
+        <div class="mt-2.5 text-xs text-muted">enabled models in fallback order</div>
+      </div>
+    </section>
+
+    <div class="grid gap-5 lg:grid-cols-5">
+      <!-- Messages -->
+      <section class="card p-6 lg:col-span-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Conversation volume</h2>
+          <span class="eyebrow">lifetime</span>
+        </div>
+        <div class="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-4">
+          <div class="bg-surface p-4">
+            <MessageSquare size={15} class="text-muted" />
+            <div class="num mt-2 text-2xl font-semibold">{formatNumber(status.totals.userMessages)}</div>
+            <div class="mt-0.5 text-xs text-muted">User messages</div>
+          </div>
+          <div class="bg-surface p-4">
+            <MessageSquare size={15} class="text-muted" />
+            <div class="num mt-2 text-2xl font-semibold">{formatNumber(status.totals.assistantMessages)}</div>
+            <div class="mt-0.5 text-xs text-muted">Assistant</div>
+          </div>
+          <div class="bg-surface p-4">
+            <MessageSquare size={15} class="text-muted" />
+            <div class="num mt-2 text-2xl font-semibold">{formatNumber(status.totals.systemMessages)}</div>
+            <div class="mt-0.5 text-xs text-muted">System</div>
+          </div>
+          <div class="bg-surface p-4">
+            <Wrench size={15} class="text-muted" />
+            <div class="num mt-2 text-2xl font-semibold">{formatNumber(status.totals.toolCalls)}</div>
+            <div class="mt-0.5 text-xs text-muted">Tool calls</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quick actions -->
+      <section class="card p-6 lg:col-span-2">
+        <h2 class="text-sm font-semibold tracking-[-0.01em]">Next steps</h2>
+        <div class="mt-3 space-y-1.5">
+          <button class="group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium text-ink2 transition hover:bg-surface2 hover:text-ink" onclick={() => onNavigate("providers")}>
+            <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-accentsoft text-accent"><KeyRound size={15} /></span>
+            <span class="flex-1">Add or manage providers</span>
+            <ArrowUpRight size={15} class="text-muted transition group-hover:text-ink" />
+          </button>
+          <button class="group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium text-ink2 transition hover:bg-surface2 hover:text-ink" onclick={() => onNavigate("models")}>
+            <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-infosoft text-info"><Route size={15} /></span>
+            <span class="flex-1">Enable models & set auto priority</span>
+            <ArrowUpRight size={15} class="text-muted transition group-hover:text-ink" />
+          </button>
+          <button class="group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium text-ink2 transition hover:bg-surface2 hover:text-ink" onclick={() => onNavigate("usage")}>
+            <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-oksoft text-ok"><ChartColumn size={15} /></span>
+            <span class="flex-1">View usage & value analysis</span>
+            <ArrowUpRight size={15} class="text-muted transition group-hover:text-ink" />
+          </button>
+          <button class="group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium text-ink2 transition hover:bg-surface2 hover:text-ink" onclick={() => onNavigate("logs")}>
+            <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-violetsoft text-violet"><ScrollText size={15} /></span>
+            <span class="flex-1">Inspect request logs</span>
+            <ArrowUpRight size={15} class="text-muted transition group-hover:text-ink" />
+          </button>
+        </div>
+      </section>
     </div>
 
-    <div class="card p-5">
-      <h2 class="mb-3 text-sm font-semibold">System</h2>
-      <dl class="grid gap-3 text-sm sm:grid-cols-2">
-        <div><dt class="text-slate-500 dark:text-slate-400">Version</dt><dd class="font-mono">{status.version}</dd></div>
-        <div><dt class="text-slate-500 dark:text-slate-400">Schema version</dt><dd class="font-mono">{status.schemaVersion}</dd></div>
-        <div class="sm:col-span-2"><dt class="text-slate-500 dark:text-slate-400">Database</dt><dd class="break-all font-mono">{status.database}</dd></div>
-        <div class="sm:col-span-2">
-          <dt class="text-slate-500 dark:text-slate-400">API key storage</dt>
-          <dd class="{status.usingFallbackSecrets ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}">
-            {status.usingFallbackSecrets ? "Local fallback file in use (OS keychain unavailable)" : "OS keychain when available, local fallback otherwise"}
-          </dd>
+    <!-- System strip -->
+    <section class="card grid gap-px overflow-hidden bg-line sm:grid-cols-2 lg:grid-cols-4">
+      <div class="bg-surface px-5 py-4">
+        <div class="flex items-center gap-1.5 eyebrow"><Activity size={12} /> Version</div>
+        <div class="mt-1.5 font-mono text-[13px] text-ink2">{status.version}</div>
+      </div>
+      <div class="bg-surface px-5 py-4">
+        <div class="flex items-center gap-1.5 eyebrow"><Database size={12} /> Schema</div>
+        <div class="mt-1.5 font-mono text-[13px] text-ink2">v{status.schemaVersion} · SQLite</div>
+      </div>
+      <div class="bg-surface px-5 py-4">
+        <div class="flex items-center gap-1.5 eyebrow"><ShieldCheck size={12} /> Key storage</div>
+        <div class="mt-1.5 text-[13px] {status.usingFallbackSecrets ? 'text-warn' : 'text-ok'}">
+          {status.usingFallbackSecrets ? "Local fallback file" : "OS keychain"}
         </div>
-      </dl>
-    </div>
-  {:else if loading}
-    <div class="card p-8 text-center text-sm text-slate-500">Loading status…</div>
-  {/if}
-</div>
+      </div>
+      <div class="bg-surface px-5 py-4">
+        <div class="flex items-center gap-1.5 eyebrow"><Database size={12} /> Data directory</div>
+        <div class="mt-1.5 truncate font-mono text-[12px] text-ink2" title={status.dataDir}>{status.dataDir}</div>
+      </div>
+    </section>
+  </div>
+{:else if loading}
+  <div class="card p-10 text-center text-sm text-muted">Loading status…</div>
+{/if}

@@ -2,6 +2,10 @@
   import { onMount } from "svelte";
   import * as AppService from "../../../bindings/keyroute/appservice";
   import type { Status } from "../../../bindings/keyroute/models";
+  import PageHeader from "../components/PageHeader.svelte";
+  import {
+    Server, Save, Database, ShieldCheck, ShieldAlert, FolderOpen, Route, Zap, Info,
+  } from "lucide-svelte";
   import { errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
@@ -38,61 +42,100 @@
   }
 </script>
 
-<div class="space-y-6">
-  <div>
-    <h1 class="text-2xl font-bold tracking-tight">Settings</h1>
-    <p class="text-sm text-slate-500 dark:text-slate-400">Local server, storage locations and routing behavior.</p>
-  </div>
+<PageHeader eyebrow="System" title="Settings" subtitle="Local server, storage locations and auto-routing behaviour." />
 
-  {#if status}
-    <div class="card p-5">
-      <h2 class="text-sm font-semibold">Local endpoint</h2>
-      <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-        KeyRoute listens only on 127.0.0.1. The active port is shown below; changing it requires a restart.
-      </p>
-      <div class="mt-4 flex flex-wrap items-end gap-3">
+{#if status}
+  <div class="space-y-5">
+    <section class="card p-6">
+      <div class="flex items-start gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-infosoft text-info"><Server size={17} /></div>
         <div>
-          <label class="label" for="port">Preferred port</label>
-          <input id="port" class="input w-40" type="number" min="1024" max="65535" bind:value={port} />
-        </div>
-        <button class="btn-primary" onclick={savePort} disabled={saving || port === status.port}>{saving ? "Saving…" : "Save port"}</button>
-        <div class="text-xs text-slate-500">
-          Currently serving: <code class="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-800">{status.openaiBaseUrl}</code>
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Local endpoint</h2>
+          <p class="mt-0.5 text-xs text-muted">KeyRoute listens only on 127.0.0.1. Changing the port requires a restart.</p>
         </div>
       </div>
+      <div class="mt-5 flex flex-wrap items-end gap-3">
+        <div>
+          <label class="label" for="port">Preferred port</label>
+          <input id="port" class="input num !w-36" type="number" min="1024" max="65535" bind:value={port} />
+        </div>
+        <button class="btn-primary" onclick={savePort} disabled={saving || port === status.port}>
+          <Save size={15} /> {saving ? "Saving…" : "Save port"}
+        </button>
+        {#if port !== status.port}
+          <span class="pb-2.5 text-xs text-warn">Restart required for the new port</span>
+        {/if}
+      </div>
+      <div class="mt-4 flex items-center gap-2 rounded-xl border border-line bg-surface2/50 px-3.5 py-2.5 text-xs">
+        <Zap size={13} class="text-ok" />
+        <span class="text-muted">Currently serving</span>
+        <code class="font-mono text-ink2">{status.openaiBaseUrl}</code>
+      </div>
+    </section>
+
+    <div class="grid gap-5 lg:grid-cols-2">
+      <section class="card p-6">
+        <div class="flex items-start gap-3">
+          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-oksoft text-ok"><Database size={17} /></div>
+          <div>
+            <h2 class="text-sm font-semibold tracking-[-0.01em]">Storage</h2>
+            <p class="mt-0.5 text-xs text-muted">SQLite database and local directories. Back up this folder to preserve history.</p>
+          </div>
+        </div>
+        <dl class="mt-5 space-y-3 text-[13px]">
+          <div>
+            <dt class="label !mb-1">Data directory</dt>
+            <dd class="flex items-center gap-1.5 break-all font-mono text-[12px] text-ink2"><FolderOpen size={13} class="shrink-0 text-muted" />{status.dataDir}</dd>
+          </div>
+          <div>
+            <dt class="label !mb-1">Database file</dt>
+            <dd class="break-all font-mono text-[12px] text-ink2">{status.database}</dd>
+          </div>
+          <div>
+            <dt class="label !mb-1">Schema version</dt>
+            <dd class="font-mono text-[12px] text-ink2">v{status.schemaVersion}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="card p-6">
+        <div class="flex items-start gap-3">
+          <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl {status.usingFallbackSecrets ? 'bg-warnsoft text-warn' : 'bg-violetsoft text-violet'}">
+            {#if status.usingFallbackSecrets}<ShieldAlert size={17} />{:else}<ShieldCheck size={17} />{/if}
+          </div>
+          <div>
+            <h2 class="text-sm font-semibold tracking-[-0.01em]">API key storage</h2>
+            <p class="mt-0.5 text-xs text-muted">Provider keys are kept out of the database and never written to logs.</p>
+          </div>
+        </div>
+        <div class="mt-5 rounded-xl border px-3.5 py-3 text-[13px]
+          {status.usingFallbackSecrets ? 'border-warn/25 bg-warnsoft text-warn' : 'border-ok/25 bg-oksoft text-ok'}">
+          {status.usingFallbackSecrets
+            ? "OS keychain unavailable — using a local fallback file in the data directory."
+            : "Stored in the OS keychain when available; falls back to a local file otherwise."}
+        </div>
+      </section>
     </div>
 
-    <div class="card p-5">
-      <h2 class="text-sm font-semibold">Storage</h2>
-      <dl class="mt-3 space-y-3 text-sm">
-        <div>
-          <dt class="text-slate-500 dark:text-slate-400">Data directory</dt>
-          <dd class="break-all font-mono text-xs">{status.dataDir}</dd>
+    <section class="card p-6">
+      <div class="flex items-start gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accentsoft text-accent"><Route size={17} /></div>
+        <div class="flex-1">
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Auto model</h2>
+          <p class="mt-2 text-[13px] leading-relaxed text-ink2">
+            Clients send <code class="rounded-md bg-surface2 px-1.5 py-0.5 font-mono text-[12px]">"model": "auto"</code>.
+            KeyRoute tries enabled models in the priority order set on the Models screen, skipping models whose capabilities
+            do not fit the request (for example vision for image input). On any failure before the first token it moves to
+            the next candidate, and the first successful response is returned as a normal local response.
+          </p>
+          <div class="mt-4 flex flex-wrap gap-2">
+            <span class="chip-neutral"><Info size={11} />{status.autoCandidates} enabled candidates</span>
+            <span class="chip-neutral">Fallback before first byte</span>
+            <span class="chip-neutral">Capability filtered</span>
+            <span class="chip-neutral">Streaming supported</span>
+          </div>
         </div>
-        <div>
-          <dt class="text-slate-500 dark:text-slate-400">Database file (SQLite)</dt>
-          <dd class="break-all font-mono text-xs">{status.database}</dd>
-        </div>
-        <div>
-          <dt class="text-slate-500 dark:text-slate-400">API keys</dt>
-          <dd class="{status.usingFallbackSecrets ? 'text-amber-600 dark:text-amber-400' : ''}">
-            {status.usingFallbackSecrets
-              ? "OS keychain unavailable — using a local fallback file in the data directory."
-              : "Stored in the OS keychain when available; falls back to a local file otherwise."}
-          </dd>
-        </div>
-      </dl>
-    </div>
-
-    <div class="card p-5">
-      <h2 class="text-sm font-semibold">Auto model</h2>
-      <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">
-        Clients send <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-800">"model": "auto"</code>.
-        KeyRoute tries enabled models in the priority order set on the Models screen, skipping models whose capabilities do not
-        fit the request (for example vision models for image input). On any failure before the first token it automatically
-        tries the next candidate; the first successful response is returned as a normal local response.
-      </p>
-      <p class="mt-2 text-sm text-slate-500 dark:text-slate-400">Currently {status.autoCandidates} enabled candidate models.</p>
-    </div>
-  {/if}
-</div>
+      </div>
+    </section>
+  </div>
+{/if}

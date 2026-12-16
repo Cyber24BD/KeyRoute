@@ -2,6 +2,12 @@
   import { onMount } from "svelte";
   import * as AppService from "../../../bindings/keyroute/appservice";
   import type { Model } from "../../../bindings/keyroute/internal/store/models";
+  import PageHeader from "../components/PageHeader.svelte";
+  import Modal from "../components/Modal.svelte";
+  import {
+    RefreshCw, Search, ArrowUp, ArrowDown, Eye, Brain, Wrench, Settings2, Trash2, Route, Check,
+    Layers, Sparkles,
+  } from "lucide-svelte";
   import { errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
@@ -11,7 +17,6 @@
   let providerFilter = $state("");
   let editing = $state<Model | null>(null);
   let saving = $state(false);
-
   let providers = $state<string[]>([]);
 
   async function load() {
@@ -48,14 +53,15 @@
     }
   }
 
-  async function move(index: number, dir: -1 | 1) {
+  async function move(m: Model, dir: -1 | 1) {
+    const index = models.findIndex((x) => x.id === m.id);
     const target = index + dir;
-    if (target < 0 || target >= models.length) return;
+    if (index < 0 || target < 0 || target >= models.length) return;
     const next = [...models];
     [next[index], next[target]] = [next[target], next[index]];
     models = next;
     try {
-      await AppService.ReorderModels(models.map((m) => m.id));
+      await AppService.ReorderModels(models.map((x) => x.id));
     } catch (e) {
       toasts.error(errorMessage(e));
       await load();
@@ -93,182 +99,219 @@
   }
 </script>
 
-<div class="space-y-6">
-  <div class="flex items-center justify-between">
-    <div>
-      <h1 class="text-2xl font-bold tracking-tight">Models & Auto Routing</h1>
-      <p class="text-sm text-slate-500 dark:text-slate-400">
-        {enabledCount} of {models.length} models enabled. Order defines both display order and the <code class="rounded bg-slate-100 px-1 dark:bg-slate-800">auto</code> fallback priority.
-      </p>
-    </div>
-    <button class="btn-secondary" onclick={load}>Refresh</button>
-  </div>
+<PageHeader
+  eyebrow="Configure"
+  title="Models & Auto Routing"
+  subtitle={`${enabledCount} of ${models.length} models enabled. The order below is both the display order and the fallback priority for the virtual "auto" model.`}
+>
+  {#snippet actions()}
+    <span class="chip-accent hidden sm:inline-flex"><Route size={12} /> model: auto</span>
+    <button class="btn-secondary" onclick={load}><RefreshCw size={15} class={loading ? "animate-spin" : ""} /> Refresh</button>
+  {/snippet}
+</PageHeader>
 
-  <div class="card p-4">
-    <div class="flex flex-wrap gap-3">
-      <input class="input max-w-sm flex-1" placeholder="Search models or providers…" bind:value={search} />
-      <select class="input max-w-[200px]" bind:value={providerFilter}>
-        <option value="">All providers</option>
-        {#each providers as p (p)}
-          <option value={p}>{p}</option>
-        {/each}
-      </select>
-    </div>
+<div class="card mb-4 flex flex-wrap items-center gap-3 p-3">
+  <div class="relative min-w-[200px] flex-1">
+    <Search size={15} class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+    <input class="input !py-2 !pl-9" placeholder="Search models or providers…" bind:value={search} />
   </div>
-
-  {#if loading}
-    <div class="card p-8 text-center text-sm text-slate-500">Loading models…</div>
-  {:else if models.length === 0}
-    <div class="card p-10 text-center">
-      <div class="text-3xl">⇅</div>
-      <h2 class="mt-2 text-base font-semibold">No models yet</h2>
-      <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Add a provider and click "Sync models" to discover its models.</p>
-    </div>
-  {:else}
-    <div class="card overflow-hidden">
-      <div class="overflow-x-auto">
-        <table class="w-full">
-          <thead class="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60">
-            <tr>
-              <th class="th w-24">Priority</th>
-              <th class="th">Model</th>
-              <th class="th">Provider</th>
-              <th class="th">Capabilities</th>
-              <th class="th">Limits</th>
-              <th class="th w-24">Enabled</th>
-              <th class="th w-28"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each filtered as m, i (m.id)}
-              <tr class="border-b border-slate-100 last:border-0 dark:border-slate-800/60">
-                <td class="td">
-                  <div class="flex items-center gap-1">
-                    <button class="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800" onclick={() => move(i, -1)} disabled={i === 0} title="Move up">▲</button>
-                    <button class="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-800" onclick={() => move(i, 1)} disabled={i === filtered.length - 1} title="Move down">▼</button>
-                  </div>
-                </td>
-                <td class="td">
-                  <div class="font-medium">{m.displayName || m.upstreamModelId}</div>
-                  <div class="font-mono text-xs text-slate-500 dark:text-slate-400">{m.upstreamModelId}</div>
-                </td>
-                <td class="td text-sm">{m.providerName}</td>
-                <td class="td">
-                  <div class="flex flex-wrap gap-1">
-                    {#if m.supportsVision}<span class="badge bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">vision</span>{/if}
-                    {#if m.supportsThinking}<span class="badge bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">thinking{m.thinkingLevel ? `:${m.thinkingLevel}` : ""}</span>{/if}
-                    {#if m.supportsTools}<span class="badge bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">tools</span>{/if}
-                  </div>
-                </td>
-                <td class="td text-xs text-slate-500 dark:text-slate-400">
-                  {m.contextLimit ? `${(m.contextLimit / 1000).toFixed(0)}k ctx` : "ctx —"}
-                  {m.outputLimit ? ` · ${(m.outputLimit / 1000).toFixed(0)}k out` : ""}
-                </td>
-                <td class="td">
-                  <button
-                    class="relative inline-flex h-6 w-11 items-center rounded-full transition {m.enabled ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'}"
-                    onclick={() => toggle(m)}
-                    role="switch"
-                    aria-checked={m.enabled}
-                    aria-label={`Toggle ${m.upstreamModelId}`}
-                  >
-                    <span class="inline-block h-4 w-4 transform rounded-full bg-white transition {m.enabled ? 'translate-x-6' : 'translate-x-1'}"></span>
-                  </button>
-                </td>
-                <td class="td text-right">
-                  <button class="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400" onclick={() => openEdit(m)}>Settings</button>
-                  <button class="ml-3 text-xs font-medium text-red-600 hover:underline dark:text-red-400" onclick={() => remove(m)}>Delete</button>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-      {#if filtered.length === 0}
-        <p class="py-8 text-center text-sm text-slate-500">No models match your search.</p>
-      {/if}
-    </div>
-  {/if}
+  <select class="input !w-48 !py-2" bind:value={providerFilter} aria-label="Filter by provider">
+    <option value="">All providers</option>
+    {#each providers as p (p)}
+      <option value={p}>{p}</option>
+    {/each}
+  </select>
 </div>
 
+{#if loading}
+  <div class="card p-10 text-center text-sm text-muted">Loading models…</div>
+{:else if models.length === 0}
+  <div class="card flex flex-col items-center px-8 py-16 text-center">
+    <div class="flex h-12 w-12 items-center justify-center rounded-2xl bg-infosoft text-info"><Layers size={22} /></div>
+    <h2 class="mt-4 text-base font-semibold">No models discovered yet</h2>
+    <p class="mt-1 max-w-sm text-sm text-muted">Add a provider, then click "Sync models" on its card to discover available models and auto-detect their capabilities.</p>
+  </div>
+{:else}
+  <div class="card overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full">
+        <thead class="border-b border-line bg-surface2/60">
+          <tr>
+            <th class="th w-20">Order</th>
+            <th class="th">Model</th>
+            <th class="th">Provider</th>
+            <th class="th">Capabilities</th>
+            <th class="th">Limits</th>
+            <th class="th w-24 text-center">Active</th>
+            <th class="th w-20"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each filtered as m, i (m.id)}
+            {@const realIndex = models.findIndex((x) => x.id === m.id)}
+            <tr class="group border-b border-line/70 transition last:border-0 hover:bg-surface2/40 {m.enabled ? '' : 'opacity-55'}">
+              <td class="td">
+                <div class="flex items-center gap-0.5">
+                  <span class="num mr-1.5 w-5 text-center text-xs text-muted">{realIndex + 1}</span>
+                  <button class="btn-ghost !h-7 !w-7 !px-0" onclick={() => move(m, -1)} disabled={realIndex === 0} title="Move up" aria-label="Move up">
+                    <ArrowUp size={14} />
+                  </button>
+                  <button class="btn-ghost !h-7 !w-7 !px-0" onclick={() => move(m, 1)} disabled={realIndex === models.length - 1} title="Move down" aria-label="Move down">
+                    <ArrowDown size={14} />
+                  </button>
+                </div>
+              </td>
+              <td class="td">
+                <div class="font-medium">{m.displayName || m.upstreamModelId}</div>
+                <div class="mt-0.5 flex items-center gap-1.5">
+                  <span class="font-mono text-[11px] text-muted">{m.upstreamModelId}</span>
+                </div>
+              </td>
+              <td class="td text-muted">{m.providerName}</td>
+              <td class="td">
+                <div class="flex flex-wrap gap-1">
+                  {#if m.supportsVision}<span class="chip-violet"><Eye size={11} />vision</span>{/if}
+                  {#if m.supportsThinking}<span class="chip-info"><Brain size={11} />thinking{m.thinkingLevel ? `:${m.thinkingLevel}` : ""}</span>{/if}
+                  {#if m.supportsTools}<span class="chip-ok"><Wrench size={11} />tools</span>{/if}
+                </div>
+              </td>
+              <td class="td">
+                <div class="flex flex-col gap-0.5 text-[12px] text-muted">
+                  <span>{m.contextLimit ? `${(m.contextLimit / 1000).toFixed(0)}k context` : "context —"}</span>
+                  <span>{m.outputLimit ? `${(m.outputLimit / 1000).toFixed(0)}k output` : "output —"}</span>
+                </div>
+              </td>
+              <td class="td text-center">
+                <button
+                  class="relative inline-flex h-5.5 w-10 items-center rounded-full transition {m.enabled ? 'bg-accent' : 'bg-linestrong'}"
+                  style="height: 1.375rem; width: 2.5rem"
+                  onclick={() => toggle(m)}
+                  role="switch"
+                  aria-checked={m.enabled}
+                  aria-label={`Toggle ${m.upstreamModelId}`}
+                >
+                  <span class="inline-block h-4 w-4 rounded-full bg-surface shadow-sm transition {m.enabled ? 'translate-x-[1.15rem]' : 'translate-x-[0.2rem]'}"></span>
+                </button>
+              </td>
+              <td class="td">
+                <div class="flex items-center justify-end gap-0.5 opacity-0 transition group-hover:opacity-100">
+                  <button class="btn-ghost !h-7 !w-7 !px-0" onclick={() => openEdit(m)} title="Model settings" aria-label="Model settings">
+                    <Settings2 size={15} />
+                  </button>
+                  <button class="btn-danger !h-7 !w-7 !px-0" onclick={() => remove(m)} title="Delete model" aria-label="Delete model">
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+    {#if filtered.length === 0}
+      <p class="py-10 text-center text-sm text-muted">No models match your search.</p>
+    {/if}
+  </div>
+{/if}
+
 {#if editing}
-  <div class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm" role="dialog" aria-modal="true">
-    <div class="card max-h-[90vh] w-full max-w-xl overflow-y-auto p-6">
-      <h2 class="text-lg font-semibold">Model settings</h2>
-      <div class="mt-1 font-mono text-xs text-slate-500">{editing.providerName} · {editing.upstreamModelId}</div>
-
-      <div class="mt-4 space-y-4">
-        <div>
-          <label class="label" for="mdisplay">Display name</label>
-          <input id="mdisplay" class="input" bind:value={editing.displayName} />
-        </div>
-
-        <fieldset>
-          <legend class="label">Capabilities</legend>
-          <div class="grid grid-cols-2 gap-2 text-sm">
-            <label class="flex items-center gap-2"><input type="checkbox" bind:checked={editing.supportsVision} /> Vision (image input)</label>
-            <label class="flex items-center gap-2"><input type="checkbox" bind:checked={editing.supportsThinking} /> Thinking / reasoning</label>
-            <label class="flex items-center gap-2"><input type="checkbox" bind:checked={editing.supportsTools} /> Tool calling</label>
-            <label class="flex items-center gap-2"><input type="checkbox" bind:checked={editing.enabled} /> Enabled</label>
-          </div>
-        </fieldset>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="label" for="mthink">Default thinking level</label>
-            <select id="mthink" class="input" bind:value={editing.thinkingLevel}>
-              <option value="">Default / none</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-            </select>
-          </div>
-          <div>
-            <label class="label" for="mcur">Currency</label>
-            <input id="mcur" class="input" bind:value={editing.currency} />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="label" for="mctx">Context limit (tokens)</label>
-            <input id="mctx" class="input" type="number" min="0" bind:value={editing.contextLimit} />
-          </div>
-          <div>
-            <label class="label" for="mout">Output limit (tokens)</label>
-            <input id="mout" class="input" type="number" min="0" bind:value={editing.outputLimit} />
-          </div>
-        </div>
-
-        <fieldset>
-          <legend class="label">Pricing (per 1M tokens)</legend>
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div>
-              <label class="mb-1 block text-xs text-slate-500" for="minp">Input</label>
-              <input id="minp" class="input" type="number" min="0" step="0.0001" bind:value={editing.inputPrice} />
-            </div>
-            <div>
-              <label class="mb-1 block text-xs text-slate-500" for="moutp">Output</label>
-              <input id="moutp" class="input" type="number" min="0" step="0.0001" bind:value={editing.outputPrice} />
-            </div>
-            <div>
-              <label class="mb-1 block text-xs text-slate-500" for="mcr">Cache read</label>
-              <input id="mcr" class="input" type="number" min="0" step="0.0001" bind:value={editing.cacheReadPrice} />
-            </div>
-            <div>
-              <label class="mb-1 block text-xs text-slate-500" for="mcw">Cache write</label>
-              <input id="mcw" class="input" type="number" min="0" step="0.0001" bind:value={editing.cacheWritePrice} />
-            </div>
-          </div>
-        </fieldset>
-
-        <div class="text-xs text-slate-500 dark:text-slate-400">Metadata source: {editing.metadataSource}</div>
+  <Modal
+    title="Model settings"
+    subtitle={`${editing.providerName} · ${editing.upstreamModelId}`}
+    onclose={() => (editing = null)}
+    wide
+  >
+    <div class="space-y-5">
+      <div>
+        <label class="label" for="mdisplay">Display name</label>
+        <input id="mdisplay" class="input" bind:value={editing.displayName} />
       </div>
 
-      <div class="mt-5 flex justify-end gap-2">
-        <button class="btn-secondary" onclick={() => (editing = null)}>Cancel</button>
-        <button class="btn-primary" onclick={saveEdit} disabled={saving}>{saving ? "Saving…" : "Save"}</button>
+      <fieldset>
+        <legend class="label">Capabilities</legend>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3.5 py-2.5 text-[13px] transition has-[:checked]:border-violet/40 has-[:checked]:bg-violetsoft/60">
+            <input type="checkbox" class="accent-violet" bind:checked={editing.supportsVision} />
+            <Eye size={15} class="text-muted" /> <span class="font-medium">Vision</span>
+            <span class="text-xs text-muted">image input</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3.5 py-2.5 text-[13px] transition has-[:checked]:border-info/40 has-[:checked]:bg-infosoft/60">
+            <input type="checkbox" class="accent-blue-600" bind:checked={editing.supportsThinking} />
+            <Brain size={15} class="text-muted" /> <span class="font-medium">Thinking</span>
+            <span class="text-xs text-muted">reasoning</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3.5 py-2.5 text-[13px] transition has-[:checked]:border-ok/40 has-[:checked]:bg-oksoft/60">
+            <input type="checkbox" class="accent-emerald-600" bind:checked={editing.supportsTools} />
+            <Wrench size={15} class="text-muted" /> <span class="font-medium">Tools</span>
+            <span class="text-xs text-muted">function calling</span>
+          </label>
+          <label class="flex cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3.5 py-2.5 text-[13px] transition has-[:checked]:border-accent/40 has-[:checked]:bg-accentsoft/60">
+            <input type="checkbox" class="accent-accent" bind:checked={editing.enabled} />
+            <Check size={15} class="text-muted" /> <span class="font-medium">Enabled</span>
+            <span class="text-xs text-muted">in auto routing</span>
+          </label>
+        </div>
+      </fieldset>
+
+      <div class="grid grid-cols-3 gap-3">
+        <div>
+          <label class="label" for="mthink">Thinking level</label>
+          <select id="mthink" class="input" bind:value={editing.thinkingLevel}>
+            <option value="">Default</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </div>
+        <div>
+          <label class="label" for="mctx">Context limit</label>
+          <input id="mctx" class="input num" type="number" min="0" bind:value={editing.contextLimit} />
+        </div>
+        <div>
+          <label class="label" for="mout">Output limit</label>
+          <input id="mout" class="input num" type="number" min="0" bind:value={editing.outputLimit} />
+        </div>
+      </div>
+
+      <fieldset>
+        <legend class="label">Pricing per 1M tokens</legend>
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div>
+            <label class="mb-1 block text-xs text-muted" for="minp">Input</label>
+            <input id="minp" class="input num" type="number" min="0" step="0.0001" bind:value={editing.inputPrice} />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-muted" for="moutp">Output</label>
+            <input id="moutp" class="input num" type="number" min="0" step="0.0001" bind:value={editing.outputPrice} />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-muted" for="mcr">Cache read</label>
+            <input id="mcr" class="input num" type="number" min="0" step="0.0001" bind:value={editing.cacheReadPrice} />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-muted" for="mcw">Cache write</label>
+            <input id="mcw" class="input num" type="number" min="0" step="0.0001" bind:value={editing.cacheWritePrice} />
+          </div>
+          <div>
+            <label class="mb-1 block text-xs text-muted" for="mcur">Currency</label>
+            <input id="mcur" class="input font-mono" bind:value={editing.currency} />
+          </div>
+        </div>
+      </fieldset>
+
+      <div class="flex items-center gap-1.5 text-xs text-muted">
+        <Sparkles size={13} />
+        Metadata source: <span class="font-medium text-ink2">{editing.metadataSource}</span>
+        <span class="text-muted/70">— detected values are defaults; your edits always win.</span>
       </div>
     </div>
-  </div>
+
+    {#snippet footer()}
+      <span class="text-xs text-muted">Changes apply to new requests immediately.</span>
+      <div class="flex gap-2">
+        <button class="btn-secondary" onclick={() => (editing = null)}>Cancel</button>
+        <button class="btn-primary" onclick={saveEdit} disabled={saving}>{saving ? "Saving…" : "Save settings"}</button>
+      </div>
+    {/snippet}
+  </Modal>
 {/if}

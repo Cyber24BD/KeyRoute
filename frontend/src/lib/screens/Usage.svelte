@@ -2,6 +2,11 @@
   import { onMount } from "svelte";
   import * as AppService from "../../../bindings/keyroute/appservice";
   import type { UsageSummary } from "../../../bindings/keyroute/models";
+  import PageHeader from "../components/PageHeader.svelte";
+  import {
+    RefreshCw, ArrowDownToLine, ArrowUpFromLine, Database, Coins, MessageSquare, Wrench,
+    Brain, BarChart3, TrendingUp, Wallet, Layers,
+  } from "lucide-svelte";
   import { formatCompact, formatCost, formatDate, formatNumber, errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
@@ -21,73 +26,133 @@
 
   onMount(load);
 
-  let maxDayTokens = $derived(
-    Math.max(1, ...(summary?.byDay ?? []).map((d) => d.totalTokens || 0))
-  );
+  let maxDayTokens = $derived(Math.max(1, ...(summary?.byDay ?? []).map((d) => d.totalTokens || 0)));
+  let maxProviderTokens = $derived(Math.max(1, ...(summary?.byProvider ?? []).map((p) => p.totalTokens || 0)));
+  let topModels = $derived([...(summary?.byModel ?? [])].slice(0, 6));
+  let maxModelTokens = $derived(Math.max(1, ...topModels.map((m) => m.totalTokens || 0)));
 </script>
 
-<div class="space-y-6">
-  <div class="flex items-center justify-between">
-    <div>
-      <h1 class="text-2xl font-bold tracking-tight">Usage & Value</h1>
-      <p class="text-sm text-slate-500 dark:text-slate-400">Lifetime tokens, messages, tool calls, spend and provider value analysis.</p>
-    </div>
-    <button class="btn-secondary" onclick={load} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button>
-  </div>
+<PageHeader eyebrow="Insights" title="Usage & Value" subtitle="Lifetime tokens, messages, tool calls, and how much value each provider delivers for the credits you put in.">
+  {#snippet actions()}
+    <button class="btn-secondary" onclick={load} disabled={loading}>
+      <RefreshCw size={15} class={loading ? "animate-spin" : ""} /> Refresh
+    </button>
+  {/snippet}
+</PageHeader>
 
-  {#if summary}
-    <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-      <div class="card p-4">
-        <div class="label">Input tokens</div>
-        <div class="text-2xl font-bold">{formatCompact(summary.totals.promptTokens)}</div>
-        <div class="mt-1 text-xs text-slate-500">{formatNumber(summary.totals.promptTokens)} total</div>
+{#if summary}
+  <div class="space-y-5">
+    <!-- Token KPIs -->
+    <section class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div class="card p-5">
+        <div class="flex items-center justify-between"><span class="eyebrow">Input tokens</span><ArrowDownToLine size={16} class="text-muted" /></div>
+        <div class="num mt-3 text-[28px] font-semibold leading-none">{formatCompact(summary.totals.promptTokens)}</div>
+        <div class="mt-2 text-xs text-muted num">{formatNumber(summary.totals.promptTokens)} total</div>
       </div>
-      <div class="card p-4">
-        <div class="label">Output tokens</div>
-        <div class="text-2xl font-bold">{formatCompact(summary.totals.completionTokens)}</div>
-        <div class="mt-1 text-xs text-slate-500">{formatNumber(summary.totals.completionTokens)} total</div>
+      <div class="card p-5">
+        <div class="flex items-center justify-between"><span class="eyebrow">Output tokens</span><ArrowUpFromLine size={16} class="text-muted" /></div>
+        <div class="num mt-3 text-[28px] font-semibold leading-none">{formatCompact(summary.totals.completionTokens)}</div>
+        <div class="mt-2 text-xs text-muted num">{formatNumber(summary.totals.completionTokens)} total</div>
       </div>
-      <div class="card p-4">
-        <div class="label">Cache tokens (read / write)</div>
-        <div class="text-2xl font-bold">{formatCompact(summary.totals.cacheReadTokens)}</div>
-        <div class="mt-1 text-xs text-slate-500">
-          {formatNumber(summary.totals.cacheWriteTokens)} write · saved {formatCost(summary.totals.cacheSavings)}
+      <div class="card p-5">
+        <div class="flex items-center justify-between"><span class="eyebrow">Cache read</span><Database size={16} class="text-muted" /></div>
+        <div class="num mt-3 text-[28px] font-semibold leading-none">{formatCompact(summary.totals.cacheReadTokens)}</div>
+        <div class="mt-2 text-xs text-muted">
+          <span class="num">{formatNumber(summary.totals.cacheWriteTokens)}</span> write · saved <span class="num text-ok">{formatCost(summary.totals.cacheSavings)}</span>
         </div>
       </div>
-      <div class="card p-4">
-        <div class="label">Estimated total spend</div>
-        <div class="text-2xl font-bold">{formatCost(summary.totals.costEstimate)}</div>
-        <div class="mt-1 text-xs text-slate-500">{summary.totals.requests} requests · {summary.totals.toolCalls} tool calls</div>
+      <div class="card p-5">
+        <div class="flex items-center justify-between"><span class="eyebrow">Estimated spend</span><Coins size={16} class="text-muted" /></div>
+        <div class="num mt-3 text-[28px] font-semibold leading-none">{formatCost(summary.totals.costEstimate)}</div>
+        <div class="mt-2 text-xs text-muted num">{summary.totals.requests} requests · {summary.totals.toolCalls} tool calls</div>
       </div>
+    </section>
+
+    <div class="grid gap-5 lg:grid-cols-5">
+      <!-- Activity chart -->
+      <section class="card p-6 lg:col-span-3">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <BarChart3 size={16} class="text-muted" />
+            <h2 class="text-sm font-semibold tracking-[-0.01em]">Token activity</h2>
+          </div>
+          <span class="eyebrow">last 30 days</span>
+        </div>
+        {#if (summary.byDay ?? []).length === 0}
+          <div class="flex h-44 flex-col items-center justify-center gap-2 text-sm text-muted">
+            <BarChart3 size={22} class="text-muted/50" />
+            No usage recorded yet.
+          </div>
+        {:else}
+          <div class="mt-5 flex h-44 items-end gap-[3px] rounded-xl border border-line bg-surface2/40 px-3 pb-3 pt-4">
+            {#each summary.byDay ?? [] as d (d.day)}
+              <div
+                class="group relative flex h-full flex-1 items-end"
+                title={`${d.day} — ${formatNumber(d.totalTokens)} tokens, ${d.requests} requests, ${formatCost(d.cost)}`}
+              >
+                <div
+                  class="w-full rounded-t-[3px] bg-accent/75 transition group-hover:bg-accent"
+                  style="height: {Math.max(2, Math.round(((d.totalTokens || 0) / maxDayTokens) * 100))}%"
+                ></div>
+              </div>
+            {/each}
+          </div>
+          <div class="mt-2 flex justify-between px-1 text-[11px] text-muted">
+            <span>{(summary.byDay ?? [])[0]?.day}</span>
+            <span>{(summary.byDay ?? [])[(summary.byDay ?? []).length - 1]?.day}</span>
+          </div>
+        {/if}
+      </section>
+
+      <!-- Message breakdown -->
+      <section class="card p-6 lg:col-span-2">
+        <div class="flex items-center gap-2">
+          <MessageSquare size={16} class="text-muted" />
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Message breakdown</h2>
+        </div>
+        <dl class="mt-4 space-y-3.5">
+          <div class="flex items-center justify-between">
+            <dt class="text-[13px] text-muted">User messages</dt>
+            <dd class="num text-lg font-semibold">{formatNumber(summary.totals.userMessages)}</dd>
+          </div>
+          <div class="h-px bg-line"></div>
+          <div class="flex items-center justify-between">
+            <dt class="text-[13px] text-muted">Assistant messages</dt>
+            <dd class="num text-lg font-semibold">{formatNumber(summary.totals.assistantMessages)}</dd>
+          </div>
+          <div class="h-px bg-line"></div>
+          <div class="flex items-center justify-between">
+            <dt class="text-[13px] text-muted">System messages</dt>
+            <dd class="num text-lg font-semibold">{formatNumber(summary.totals.systemMessages)}</dd>
+          </div>
+          <div class="h-px bg-line"></div>
+          <div class="flex items-center justify-between">
+            <dt class="flex items-center gap-1.5 text-[13px] text-muted"><Wrench size={13} /> Tool calls</dt>
+            <dd class="num text-lg font-semibold">{formatNumber(summary.totals.toolCalls)}</dd>
+          </div>
+          <div class="h-px bg-line"></div>
+          <div class="flex items-center justify-between">
+            <dt class="flex items-center gap-1.5 text-[13px] text-muted"><Brain size={13} /> Reasoning tokens</dt>
+            <dd class="num text-lg font-semibold">{formatCompact(summary.totals.reasoningTokens)}</dd>
+          </div>
+        </dl>
+      </section>
     </div>
 
-    <div class="card p-5">
-      <h2 class="mb-3 text-sm font-semibold">Token activity — last 30 days</h2>
-      {#if (summary.byDay ?? []).length === 0}
-        <p class="py-8 text-center text-sm text-slate-500">No usage recorded yet.</p>
-      {:else}
-        <div class="flex h-40 items-end gap-1">
-          {#each summary.byDay ?? [] as d (d.day)}
-            <div class="group relative flex flex-1 flex-col items-center justify-end" title={`${d.day}: ${formatNumber(d.totalTokens)} tokens, ${d.requests} requests`}>
-              <div class="w-full rounded-t bg-indigo-500/80 transition group-hover:bg-indigo-600" style="height: {Math.max(2, Math.round(((d.totalTokens || 0) / maxDayTokens) * 140))}px"></div>
-            </div>
-          {/each}
+    <!-- Provider value analysis -->
+    <section class="card overflow-hidden">
+      <div class="flex items-start justify-between gap-4 border-b border-line px-6 py-5">
+        <div class="flex items-start gap-3">
+          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-accentsoft text-accent"><TrendingUp size={17} /></div>
+          <div>
+            <h2 class="text-sm font-semibold tracking-[-0.01em]">Provider value analysis</h2>
+            <p class="mt-0.5 text-xs text-muted">Credits entered manually vs estimated spend. Tokens / $ shows what each provider returns per unit of credit.</p>
+          </div>
         </div>
-        <div class="mt-2 flex justify-between text-[10px] text-slate-400">
-          <span>{(summary.byDay ?? [])[0]?.day}</span>
-          <span>{(summary.byDay ?? [])[(summary.byDay ?? []).length - 1]?.day}</span>
-        </div>
-      {/if}
-    </div>
-
-    <div class="card overflow-hidden">
-      <div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-        <h2 class="text-sm font-semibold">Provider value analysis</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400">Credits entered manually vs estimated spend. Tokens per dollar shows value delivered per unit of credit.</p>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full">
-          <thead class="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60">
+          <thead class="border-b border-line bg-surface2/60">
             <tr>
               <th class="th">Provider</th>
               <th class="th text-right">Requests</th>
@@ -103,76 +168,99 @@
           </thead>
           <tbody>
             {#each summary.byProvider ?? [] as p (p.providerId)}
-              <tr class="border-b border-slate-100 last:border-0 dark:border-slate-800/60">
+              <tr class="border-b border-line/70 last:border-0 hover:bg-surface2/40">
                 <td class="td font-medium">{p.providerName}</td>
-                <td class="td text-right">{formatNumber(p.requests)}</td>
-                <td class="td text-right">{formatCompact(p.totalTokens)}</td>
-                <td class="td text-right">{formatCompact(p.cacheReadTokens)}</td>
-                <td class="td text-right">{p.cacheHitRate > 0 ? (p.cacheHitRate * 100).toFixed(1) + "%" : "—"}</td>
-                <td class="td text-right">{formatCost(p.cacheSavings)}</td>
-                <td class="td text-right">{formatCost(p.credits)}</td>
-                <td class="td text-right">{formatCost(p.costEstimate)}</td>
-                <td class="td text-right {p.remainingEstimate < 0 ? 'text-red-600 dark:text-red-400' : ''}">{formatCost(p.remainingEstimate)}</td>
-                <td class="td text-right">{formatNumber(Math.round(p.tokensPerDollar))}</td>
+                <td class="td num text-right">{formatNumber(p.requests)}</td>
+                <td class="td num text-right">{formatCompact(p.totalTokens)}</td>
+                <td class="td num text-right">{formatCompact(p.cacheReadTokens)}</td>
+                <td class="td num text-right">{p.cacheHitRate > 0 ? (p.cacheHitRate * 100).toFixed(1) + "%" : "—"}</td>
+                <td class="td num text-right text-ok">{p.cacheSavings > 0 ? formatCost(p.cacheSavings) : "—"}</td>
+                <td class="td num text-right">{formatCost(p.credits)}</td>
+                <td class="td num text-right">{formatCost(p.costEstimate)}</td>
+                <td class="td num text-right {p.remainingEstimate < 0 ? 'font-semibold text-bad' : ''}">{formatCost(p.remainingEstimate)}</td>
+                <td class="td num text-right font-semibold">{formatNumber(Math.round(p.tokensPerDollar))}</td>
               </tr>
             {/each}
+            {#if (summary.byProvider ?? []).length === 0}
+              <tr><td class="td py-10 text-center text-sm text-muted" colspan="10">Add providers and credits to see value analysis.</td></tr>
+            {/if}
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
 
-    <div class="grid gap-4 lg:grid-cols-2">
-      <div class="card overflow-hidden">
-        <div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <h2 class="text-sm font-semibold">Usage by model</h2>
+    <div class="grid gap-5 lg:grid-cols-2">
+      <!-- Top models -->
+      <section class="card overflow-hidden">
+        <div class="flex items-center gap-2 border-b border-line px-6 py-4">
+          <Layers size={16} class="text-muted" />
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Top models</h2>
         </div>
-        <div class="max-h-80 overflow-y-auto">
-          <table class="w-full">
-            <thead class="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60">
-              <tr><th class="th">Model</th><th class="th text-right">Req</th><th class="th text-right">Tokens</th><th class="th text-right">Cost</th></tr>
-            </thead>
-            <tbody>
-              {#each summary.byModel ?? [] as m (m.modelId + m.modelName + m.providerName)}
-                <tr class="border-b border-slate-100 last:border-0 dark:border-slate-800/60">
-                  <td class="td">
-                    <div class="font-mono text-xs">{m.modelName}</div>
-                    <div class="text-[11px] text-slate-500">{m.providerName}</div>
-                  </td>
-                  <td class="td text-right">{formatNumber(m.requests)}</td>
-                  <td class="td text-right">{formatCompact(m.totalTokens)}</td>
-                  <td class="td text-right">{formatCost(m.costEstimate)}</td>
-                </tr>
+        <div class="p-5">
+          {#if topModels.length === 0}
+            <p class="py-6 text-center text-sm text-muted">No model usage yet.</p>
+          {:else}
+            <div class="space-y-4">
+              {#each topModels as m (m.modelId + m.modelName + m.providerName)}
+                <div>
+                  <div class="flex items-baseline justify-between gap-3">
+                    <div class="min-w-0">
+                      <div class="truncate font-mono text-[12px] text-ink2">{m.modelName}</div>
+                      <div class="text-[11px] text-muted">{m.providerName} · {formatNumber(m.requests)} req</div>
+                    </div>
+                    <div class="num shrink-0 text-[13px] font-semibold">{formatCompact(m.totalTokens)}</div>
+                  </div>
+                  <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface2">
+                    <div class="h-full rounded-full bg-ink/70" style="width: {Math.max(2, Math.round(((m.totalTokens || 0) / maxModelTokens) * 100))}%"></div>
+                  </div>
+                </div>
               {/each}
-              {#if (summary.byModel ?? []).length === 0}
-                <tr><td class="td text-center text-slate-500" colspan="4">No data yet.</td></tr>
-              {/if}
-            </tbody>
-          </table>
+            </div>
+          {/if}
         </div>
-      </div>
+      </section>
 
-      <div class="card overflow-hidden">
-        <div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <h2 class="text-sm font-semibold">Message breakdown (lifetime)</h2>
+      <!-- Provider share -->
+      <section class="card overflow-hidden">
+        <div class="flex items-center gap-2 border-b border-line px-6 py-4">
+          <Wallet size={16} class="text-muted" />
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Token share by provider</h2>
         </div>
-        <dl class="grid grid-cols-2 gap-4 p-5 text-sm">
-          <div><dt class="text-slate-500">User messages</dt><dd class="text-2xl font-semibold">{formatNumber(summary.totals.userMessages)}</dd></div>
-          <div><dt class="text-slate-500">Assistant messages</dt><dd class="text-2xl font-semibold">{formatNumber(summary.totals.assistantMessages)}</dd></div>
-          <div><dt class="text-slate-500">System messages</dt><dd class="text-2xl font-semibold">{formatNumber(summary.totals.systemMessages)}</dd></div>
-          <div><dt class="text-slate-500">Tool calls</dt><dd class="text-2xl font-semibold">{formatNumber(summary.totals.toolCalls)}</dd></div>
-          <div><dt class="text-slate-500">Reasoning tokens</dt><dd class="text-2xl font-semibold">{formatCompact(summary.totals.reasoningTokens)}</dd></div>
-          <div><dt class="text-slate-500">Total tokens</dt><dd class="text-2xl font-semibold">{formatCompact(summary.totals.totalTokens)}</dd></div>
-        </dl>
-      </div>
+        <div class="p-5">
+          {#if (summary.byProvider ?? []).filter((p) => p.totalTokens > 0).length === 0}
+            <p class="py-6 text-center text-sm text-muted">No provider usage yet.</p>
+          {:else}
+            <div class="space-y-4">
+              {#each (summary.byProvider ?? []).filter((p) => p.totalTokens > 0) as p (p.providerId)}
+                <div>
+                  <div class="flex items-baseline justify-between gap-3">
+                    <span class="text-[13px] font-medium">{p.providerName}</span>
+                    <span class="num text-[13px] font-semibold">{formatCompact(p.totalTokens)}</span>
+                  </div>
+                  <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface2">
+                    <div class="h-full rounded-full bg-accent/80" style="width: {Math.max(2, Math.round(((p.totalTokens || 0) / maxProviderTokens) * 100))}%"></div>
+                  </div>
+                  <div class="mt-1 flex justify-between text-[11px] text-muted">
+                    <span>{formatCost(p.costEstimate)} est. spend</span>
+                    <span>{formatNumber(Math.round(p.tokensPerDollar))} tokens / $</span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      </section>
     </div>
 
-    <div class="card overflow-hidden">
-      <div class="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-        <h2 class="text-sm font-semibold">Recent requests</h2>
+    <!-- Recent requests -->
+    <section class="card overflow-hidden">
+      <div class="flex items-center justify-between border-b border-line px-6 py-4">
+        <h2 class="text-sm font-semibold tracking-[-0.01em]">Recent requests</h2>
+        <span class="eyebrow">latest 15</span>
       </div>
       <div class="overflow-x-auto">
         <table class="w-full">
-          <thead class="border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60">
+          <thead class="border-b border-line bg-surface2/60">
             <tr>
               <th class="th">Time</th><th class="th">Requested</th><th class="th">Routed to</th>
               <th class="th text-right">In</th><th class="th text-right">Out</th><th class="th text-right">Cache</th>
@@ -181,38 +269,37 @@
           </thead>
           <tbody>
             {#each (summary.recent ?? []).slice(0, 15) as e (e.id)}
-              <tr class="border-b border-slate-100 last:border-0 dark:border-slate-800/60">
-                <td class="td whitespace-nowrap text-xs text-slate-500">{formatDate(e.createdAt)}</td>
+              <tr class="border-b border-line/70 last:border-0 hover:bg-surface2/40">
+                <td class="td whitespace-nowrap text-xs text-muted">{formatDate(e.createdAt)}</td>
                 <td class="td font-mono text-xs">{e.requestedModel || "auto"}</td>
                 <td class="td text-xs">
                   {#if e.modelName}
-                    <span class="font-mono">{e.modelName}</span>
-                    <span class="text-slate-500"> · {e.providerName}</span>
+                    <span class="font-mono">{e.modelName}</span><span class="text-muted"> · {e.providerName}</span>
                   {:else}
-                    <span class="text-slate-400">—</span>
+                    <span class="text-muted">—</span>
                   {/if}
                 </td>
-                <td class="td text-right">{formatNumber(e.promptTokens)}</td>
-                <td class="td text-right">{formatNumber(e.completionTokens)}</td>
-                <td class="td text-right">{formatNumber(e.cacheReadTokens)}</td>
-                <td class="td text-right">{formatCost(e.costEstimate, e.currency)}</td>
+                <td class="td num text-right">{formatNumber(e.promptTokens)}</td>
+                <td class="td num text-right">{formatNumber(e.completionTokens)}</td>
+                <td class="td num text-right">{formatNumber(e.cacheReadTokens)}</td>
+                <td class="td num text-right">{formatCost(e.costEstimate, e.currency)}</td>
                 <td class="td">
                   {#if e.status === "success"}
-                    <span class="badge bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">ok</span>
+                    <span class="chip-ok">ok</span>
                   {:else}
-                    <span class="badge bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">{e.errorCode || e.status || "error"}</span>
+                    <span class="chip-bad">{e.errorCode || e.status || "error"}</span>
                   {/if}
                 </td>
               </tr>
             {/each}
             {#if (summary.recent ?? []).length === 0}
-              <tr><td class="td text-center text-slate-500" colspan="8">No requests yet. Point a client at your local endpoint to see usage here.</td></tr>
+              <tr><td class="td py-10 text-center text-sm text-muted" colspan="8">No requests yet. Point a client at your local endpoint to see usage here.</td></tr>
             {/if}
           </tbody>
         </table>
       </div>
-    </div>
-  {:else if loading}
-    <div class="card p-8 text-center text-sm text-slate-500">Loading usage…</div>
-  {/if}
-</div>
+    </section>
+  </div>
+{:else if loading}
+  <div class="card p-10 text-center text-sm text-muted">Loading usage…</div>
+{/if}
