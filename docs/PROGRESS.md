@@ -8,7 +8,7 @@ Last updated: 2026-12-16
 ## Current Status
 
 **Phase:** Planning complete — ready to begin M1 (Project skeleton)
-**Development started:** No
+**Development started:** Yes (2026-12-16)
 
 ---
 
@@ -24,70 +24,70 @@ Last updated: 2026-12-16
 - [x] Initialise git repo with proper ignores and planning commit
 
 ### M1 — Project skeleton
-- [ ] Initialize Go module
-- [ ] Set up Wails v3 app shell
-- [ ] Set up Svelte 5 + TypeScript + Tailwind frontend
-- [ ] Create app config/data directory helper
-- [ ] SQLite (CGO) bootstrap + migration runner
-- [ ] Local HTTP server on fixed port 11435
-- [ ] `GET /health` endpoint
-- [ ] `GET /v1/models` returning enabled local models
-- [ ] Show local endpoint/port in UI
+- [x] Initialize Go module
+- [x] Set up Wails v3 app shell
+- [x] Set up Svelte 5 + TypeScript + Tailwind frontend
+- [x] Create app config/data directory helper
+- [x] SQLite (CGO) bootstrap + migration runner
+- [x] Local HTTP server on fixed port 11435
+- [x] `GET /health` endpoint
+- [x] `GET /v1/models` returning enabled local models
+- [x] Show local endpoint/port in UI
 
 ### M2 — Provider & model management
-- [ ] Provider repository + CRUD
-- [ ] Key storage (OS keychain + fallback)
-- [ ] Provider protocol type (OpenAI-compatible / Anthropic-compatible)
-- [ ] Provider connection test
-- [ ] Fetch models from provider
-- [ ] Model repository + list UI with search
-- [ ] Enable/disable models
-- [ ] Priority ordering
-- [ ] Per-model settings (vision, thinking, context, output, thinking level, pricing)
-- [ ] Auto-detect capabilities from metadata/catalog + manual override
-- [ ] Provider credit/top-up tracking
+- [x] Provider repository + CRUD
+- [x] Key storage (OS keychain + fallback)
+- [x] Provider protocol type (OpenAI-compatible / Anthropic-compatible)
+- [x] Provider connection test
+- [x] Fetch models from provider
+- [x] Model repository + list UI with search
+- [x] Enable/disable models
+- [x] Priority ordering
+- [x] Per-model settings (vision, thinking, context, output, thinking level, pricing)
+- [ ] Auto-detect capabilities from metadata/catalog + manual override (manual overrides done; catalog auto-detect pending)
+- [x] Provider credit/top-up tracking
 
 ### M3 — Proxy & auto router
-- [ ] OpenAI-compatible provider adapter (non-stream)
-- [ ] OpenAI-compatible provider adapter (stream)
-- [ ] Anthropic-compatible provider adapter
-- [ ] Local `POST /v1/chat/completions`
-- [ ] Virtual `auto` model with capability filtering + priority fallback
-- [ ] Failure classification (network, auth, rate limit, 5xx, model error, empty response)
-- [ ] Routing attempt logging
-- [ ] Tool-call passthrough
-- [ ] Reasoning/thinking parameter passthrough
-- [ ] Fallback before first streamed token/byte
+- [x] OpenAI-compatible provider adapter (non-stream)
+- [x] OpenAI-compatible provider adapter (stream)
+- [x] Anthropic-compatible provider adapter (non-stream + stream)
+- [x] Local `POST /v1/chat/completions`
+- [x] Virtual `auto` model with capability filtering + priority fallback
+- [x] Failure classification (network, auth, rate limit, 5xx, model error, empty response)
+- [x] Routing attempt logging
+- [x] Tool-call passthrough (OpenAI passthrough; Anthropic conversion)
+- [x] Reasoning/thinking parameter passthrough (OpenAI field passthrough)
+- [x] Fallback before first streamed token/byte
 - [ ] Follow-up local routes: `POST /v1/responses` and Anthropic `/v1/messages`
 
 ### M4 — Usage analytics & provider value
-- [ ] Capture token usage (input/output/cache/reasoning)
-- [ ] Count messages and tool calls
-- [ ] Cost calculation from model pricing
-- [ ] Lifetime totals dashboard
-- [ ] Per-provider and per-model breakdown
-- [ ] Time-series charts
-- [ ] Provider value comparison (credits vs spend, tokens per dollar)
+- [x] Capture token usage (input/output/cache/reasoning)
+- [x] Count messages and tool calls
+- [x] Cost calculation from model pricing
+- [x] Lifetime totals dashboard
+- [x] Per-provider and per-model breakdown
+- [x] Time-series charts (30-day bar chart)
+- [x] Provider value comparison (credits vs spend, tokens per dollar)
 - [ ] Cache hit rate and savings
 
 ### M5 — UI polish
-- [ ] Dashboard screen
-- [ ] Providers screen
-- [ ] Models screen
-- [ ] Auto Routing screen
-- [ ] Usage screen
-- [ ] Value analysis screen
-- [ ] Logs screen
-- [ ] Settings screen
-- [ ] Light-first theme with dark toggle
-- [ ] Loading / empty / error states
+- [x] Dashboard screen
+- [x] Providers screen
+- [x] Models screen
+- [x] Auto Routing (combined into Models & Auto screen; priority + fallback policy)
+- [x] Usage screen
+- [x] Value analysis screen (in Usage & Value)
+- [x] Logs screen
+- [x] Settings screen
+- [x] Light-first theme with dark toggle
+- [x] Loading / empty / error states
 
 ### M6 — Packaging & QA
-- [ ] Unit tests for router, pricing, usage parsing
-- [ ] Integration tests with mock upstream providers
-- [ ] Windows portable `.exe` build
+- [x] Unit tests for router, pricing, usage parsing, store
+- [x] Integration tests with mock upstream providers (OpenAI + Anthropic + streaming + fallback)
+- [x] Windows portable `.exe` build (`bin/keyroute.exe`)
 - [ ] Linux `.deb` build (WSL or CI)
-- [ ] README + user guide
+- [x] README + user guide (README.md)
 - [ ] Release checklist
 
 ---

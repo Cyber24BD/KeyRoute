@@ -1,0 +1,366 @@
+package store
+
+import (
+	"database/sql"
+	"strings"
+)
+
+// UsageEvent is one proxied request record.
+type UsageEvent struct {
+	ID               int64   `json:"id"`
+	RequestID        string  `json:"requestId"`
+	ProviderID       int64   `json:"providerId"`
+	ProviderName     string  `json:"providerName"`
+	ModelID          int64   `json:"modelId"`
+	ModelName        string  `json:"modelName"`
+	RequestedModel   string  `json:"requestedModel"`
+	Endpoint         string  `json:"endpoint"`
+	Stream           bool    `json:"stream"`
+	PromptTokens     int     `json:"promptTokens"`
+	CompletionTokens int     `json:"completionTokens"`
+	CacheReadTokens  int     `json:"cacheReadTokens"`
+	CacheWriteTokens int     `json:"cacheWriteTokens"`
+	ReasoningTokens  int     `json:"reasoningTokens"`
+	TotalTokens      int     `json:"totalTokens"`
+	UserMessages     int     `json:"userMessages"`
+	AssistantMessages int    `json:"assistantMessages"`
+	SystemMessages   int     `json:"systemMessages"`
+	ToolCalls        int     `json:"toolCalls"`
+	CostEstimate     float64 `json:"costEstimate"`
+	Currency         string  `json:"currency"`
+	Status           string  `json:"status"`
+	ErrorCode        string  `json:"errorCode"`
+	ErrorMessage     string  `json:"errorMessage"`
+	StreamError      string  `json:"streamError"`
+	Aborted          bool    `json:"aborted"`
+	DurationMS       int64   `json:"durationMs"`
+	CreatedAt        string  `json:"createdAt"`
+}
+
+// InsertUsageEvent stores a usage event and fills its ID.
+func (s *Store) InsertUsageEvent(e *UsageEvent) error {
+	if e.Currency == "" {
+		e.Currency = "USD"
+	}
+	if e.CreatedAt == "" {
+		e.CreatedAt = now()
+	}
+	res, err := s.db.Exec(`INSERT INTO usage_events(
+		request_id, provider_id, model_id, requested_model, endpoint, stream,
+		prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
+		user_messages, assistant_messages, system_messages, tool_calls,
+		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, duration_ms, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.RequestID, nullableID(e.ProviderID), nullableID(e.ModelID), e.RequestedModel, e.Endpoint, boolInt(e.Stream),
+		e.PromptTokens, e.CompletionTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
+		e.UserMessages, e.AssistantMessages, e.SystemMessages, e.ToolCalls,
+		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.DurationMS, e.CreatedAt)
+	if err != nil {
+		return err
+	}
+	e.ID, err = res.LastInsertId()
+	return err
+}
+
+// RoutingAttempt records one upstream attempt made by the router.
+type RoutingAttempt struct {
+	ID           int64  `json:"id"`
+	RequestID    string `json:"requestId"`
+	AttemptIndex int    `json:"attemptIndex"`
+	ProviderID   int64  `json:"providerId"`
+	ProviderName string `json:"providerName"`
+	ModelID      int64  `json:"modelId"`
+	ModelName    string `json:"modelName"`
+	Status       string `json:"status"`
+	HTTPStatus   int    `json:"httpStatus"`
+	Error        string `json:"error"`
+	DurationMS   int64  `json:"durationMs"`
+	CreatedAt    string `json:"createdAt"`
+}
+
+// InsertRoutingAttempt stores one routing attempt.
+func (s *Store) InsertRoutingAttempt(a *RoutingAttempt) error {
+	if a.CreatedAt == "" {
+		a.CreatedAt = now()
+	}
+	res, err := s.db.Exec(`INSERT INTO routing_attempts(
+		request_id, attempt_index, provider_id, model_id, status, http_status, error, duration_ms, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.RequestID, a.AttemptIndex, nullableID(a.ProviderID), nullableID(a.ModelID), a.Status, a.HTTPStatus, a.Error, a.DurationMS, a.CreatedAt)
+	if err != nil {
+		return err
+	}
+	a.ID, err = res.LastInsertId()
+	return err
+}
+
+// ListRoutingAttempts returns all attempts for a request in order.
+func (s *Store) ListRoutingAttempts(requestID string) ([]RoutingAttempt, error) {
+	rows, err := s.db.Query(`SELECT a.id, a.request_id, a.attempt_index, COALESCE(a.provider_id, 0), COALESCE(p.name, ''),
+		COALESCE(a.model_id, 0), COALESCE(m.upstream_model_id, ''), a.status, a.http_status, a.error, a.duration_ms, a.created_at
+		FROM routing_attempts a
+		LEFT JOIN providers p ON p.id = a.provider_id
+		LEFT JOIN models m ON m.id = a.model_id
+		WHERE a.request_id = ? ORDER BY a.attempt_index ASC, a.id ASC`, requestID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoutingAttempt
+	for rows.Next() {
+		var a RoutingAttempt
+		if err := rows.Scan(&a.ID, &a.RequestID, &a.AttemptIndex, &a.ProviderID, &a.ProviderName,
+			&a.ModelID, &a.ModelName, &a.Status, &a.HTTPStatus, &a.Error, &a.DurationMS, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// SpendByProvider returns estimated spend grouped by provider ID.
+func (s *Store) SpendByProvider() (map[int64]float64, error) {
+	rows, err := s.db.Query(`SELECT provider_id, COALESCE(SUM(cost_estimate), 0) FROM usage_events WHERE provider_id IS NOT NULL GROUP BY provider_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]float64{}
+	for rows.Next() {
+		var id int64
+		var total float64
+		if err := rows.Scan(&id, &total); err != nil {
+			return nil, err
+		}
+		out[id] = total
+	}
+	return out, rows.Err()
+}
+
+// ListUsageEvents returns recent usage events, newest first.
+func (s *Store) ListUsageEvents(limit int) ([]UsageEvent, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`SELECT e.id, e.request_id, COALESCE(e.provider_id, 0), COALESCE(p.name, ''),
+		COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, ''), e.requested_model, e.endpoint, e.stream,
+		e.prompt_tokens, e.completion_tokens, e.cache_read_tokens, e.cache_write_tokens, e.reasoning_tokens, e.total_tokens,
+		e.user_messages, e.assistant_messages, e.system_messages, e.tool_calls,
+		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.duration_ms, e.created_at
+		FROM usage_events e
+		LEFT JOIN providers p ON p.id = e.provider_id
+		LEFT JOIN models m ON m.id = e.model_id
+		ORDER BY e.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UsageEvent
+	for rows.Next() {
+		var e UsageEvent
+		var stream, aborted int
+		if err := rows.Scan(&e.ID, &e.RequestID, &e.ProviderID, &e.ProviderName,
+			&e.ModelID, &e.ModelName, &e.RequestedModel, &e.Endpoint, &stream,
+			&e.PromptTokens, &e.CompletionTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.ReasoningTokens, &e.TotalTokens,
+			&e.UserMessages, &e.AssistantMessages, &e.SystemMessages, &e.ToolCalls,
+			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.DurationMS, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.Stream = stream != 0
+		e.Aborted = aborted != 0
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// Totals is the lifetime aggregate of usage events.
+type Totals struct {
+	Requests          int64   `json:"requests"`
+	Successful        int64   `json:"successful"`
+	Failed            int64   `json:"failed"`
+	PromptTokens      int64   `json:"promptTokens"`
+	CompletionTokens  int64   `json:"completionTokens"`
+	CacheReadTokens   int64   `json:"cacheReadTokens"`
+	CacheWriteTokens  int64   `json:"cacheWriteTokens"`
+	ReasoningTokens   int64   `json:"reasoningTokens"`
+	TotalTokens       int64   `json:"totalTokens"`
+	UserMessages      int64   `json:"userMessages"`
+	AssistantMessages int64   `json:"assistantMessages"`
+	SystemMessages    int64   `json:"systemMessages"`
+	ToolCalls         int64   `json:"toolCalls"`
+	CostEstimate      float64 `json:"costEstimate"`
+}
+
+// Totals computes lifetime totals across all usage events.
+func (s *Store) Totals() (Totals, error) {
+	var t Totals
+	err := s.db.QueryRow(`SELECT
+		COUNT(*),
+		COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN status != 'success' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(prompt_tokens), 0),
+		COALESCE(SUM(completion_tokens), 0),
+		COALESCE(SUM(cache_read_tokens), 0),
+		COALESCE(SUM(cache_write_tokens), 0),
+		COALESCE(SUM(reasoning_tokens), 0),
+		COALESCE(SUM(total_tokens), 0),
+		COALESCE(SUM(user_messages), 0),
+		COALESCE(SUM(assistant_messages), 0),
+		COALESCE(SUM(system_messages), 0),
+		COALESCE(SUM(tool_calls), 0),
+		COALESCE(SUM(cost_estimate), 0)
+		FROM usage_events`).Scan(&t.Requests, &t.Successful, &t.Failed,
+		&t.PromptTokens, &t.CompletionTokens, &t.CacheReadTokens, &t.CacheWriteTokens, &t.ReasoningTokens, &t.TotalTokens,
+		&t.UserMessages, &t.AssistantMessages, &t.SystemMessages, &t.ToolCalls, &t.CostEstimate)
+	if err != nil && err != sql.ErrNoRows {
+		return t, err
+	}
+	return t, nil
+}
+
+// ProviderUsage aggregates usage for a single provider.
+type ProviderUsage struct {
+	ProviderID        int64   `json:"providerId"`
+	ProviderName      string  `json:"providerName"`
+	Requests          int64   `json:"requests"`
+	PromptTokens      int64   `json:"promptTokens"`
+	CompletionTokens  int64   `json:"completionTokens"`
+	CacheReadTokens   int64   `json:"cacheReadTokens"`
+	TotalTokens       int64   `json:"totalTokens"`
+	CostEstimate      float64 `json:"costEstimate"`
+	Credits           float64 `json:"credits"`
+	RemainingEstimate float64 `json:"remainingEstimate"`
+	TokensPerDollar   float64 `json:"tokensPerDollar"`
+}
+
+// UsageByProvider returns per-provider aggregates joined with credits.
+func (s *Store) UsageByProvider() ([]ProviderUsage, error) {
+	rows, err := s.db.Query(`SELECT p.id, p.name,
+		COALESCE(u.requests, 0), COALESCE(u.prompt_tokens, 0), COALESCE(u.completion_tokens, 0),
+		COALESCE(u.cache_read_tokens, 0), COALESCE(u.total_tokens, 0), COALESCE(u.cost, 0),
+		COALESCE(c.credits, 0)
+		FROM providers p
+		LEFT JOIN (
+			SELECT provider_id, COUNT(*) requests, SUM(prompt_tokens) prompt_tokens,
+				SUM(completion_tokens) completion_tokens, SUM(cache_read_tokens) cache_read_tokens,
+				SUM(total_tokens) total_tokens, SUM(cost_estimate) cost
+			FROM usage_events GROUP BY provider_id
+		) u ON u.provider_id = p.id
+		LEFT JOIN (
+			SELECT provider_id, SUM(amount) credits FROM provider_credits GROUP BY provider_id
+		) c ON c.provider_id = p.id
+		ORDER BY p.name COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProviderUsage
+	for rows.Next() {
+		var u ProviderUsage
+		if err := rows.Scan(&u.ProviderID, &u.ProviderName, &u.Requests, &u.PromptTokens, &u.CompletionTokens,
+			&u.CacheReadTokens, &u.TotalTokens, &u.CostEstimate, &u.Credits); err != nil {
+			return nil, err
+		}
+		u.RemainingEstimate = u.Credits - u.CostEstimate
+		if u.Credits > 0 {
+			u.TokensPerDollar = float64(u.TotalTokens) / u.Credits
+		} else if u.CostEstimate > 0 {
+			u.TokensPerDollar = float64(u.TotalTokens) / u.CostEstimate
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// ModelUsage aggregates usage per model.
+type ModelUsage struct {
+	ModelID          int64   `json:"modelId"`
+	ModelName        string  `json:"modelName"`
+	ProviderName     string  `json:"providerName"`
+	Requests         int64   `json:"requests"`
+	PromptTokens     int64   `json:"promptTokens"`
+	CompletionTokens int64   `json:"completionTokens"`
+	TotalTokens      int64   `json:"totalTokens"`
+	CostEstimate     float64 `json:"costEstimate"`
+}
+
+// UsageByModel returns per-model aggregates.
+func (s *Store) UsageByModel() ([]ModelUsage, error) {
+	rows, err := s.db.Query(`SELECT COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, e.requested_model), COALESCE(p.name, ''),
+		COUNT(*), COALESCE(SUM(e.prompt_tokens), 0), COALESCE(SUM(e.completion_tokens), 0),
+		COALESCE(SUM(e.total_tokens), 0), COALESCE(SUM(e.cost_estimate), 0)
+		FROM usage_events e
+		LEFT JOIN models m ON m.id = e.model_id
+		LEFT JOIN providers p ON p.id = e.provider_id
+		GROUP BY COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, e.requested_model), COALESCE(p.name, '')
+		ORDER BY COUNT(*) DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModelUsage
+	for rows.Next() {
+		var u ModelUsage
+		if err := rows.Scan(&u.ModelID, &u.ModelName, &u.ProviderName, &u.Requests, &u.PromptTokens,
+			&u.CompletionTokens, &u.TotalTokens, &u.CostEstimate); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// DailyUsage is a time-series bucket.
+type DailyUsage struct {
+	Day         string  `json:"day"`
+	Requests    int64   `json:"requests"`
+	TotalTokens int64   `json:"totalTokens"`
+	Cost        float64 `json:"cost"`
+}
+
+// UsageByDay returns daily aggregates for the last n days.
+func (s *Store) UsageByDay(days int) ([]DailyUsage, error) {
+	if days <= 0 || days > 365 {
+		days = 30
+	}
+	rows, err := s.db.Query(`SELECT substr(created_at, 1, 10) AS day, COUNT(*),
+		COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_estimate), 0)
+		FROM usage_events
+		GROUP BY day ORDER BY day DESC LIMIT ?`, days)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DailyUsage
+	for rows.Next() {
+		var d DailyUsage
+		if err := rows.Scan(&d.Day, &d.Requests, &d.TotalTokens, &d.Cost); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Return chronological order for charting.
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+func nullableID(id int64) any {
+	if id <= 0 {
+		return nil
+	}
+	return id
+}
+
+// NormalizeCurrency upper-cases a currency code.
+func NormalizeCurrency(c string) string {
+	c = strings.ToUpper(strings.TrimSpace(c))
+	if c == "" {
+		return "USD"
+	}
+	return c
+}

@@ -1,0 +1,163 @@
+package store
+
+import (
+	"fmt"
+	"strings"
+)
+
+type migration struct {
+	version int
+	name    string
+	sql     string
+}
+
+var migrations = []migration{
+	{
+		version: 1,
+		name:    "initial schema",
+		sql: `
+CREATE TABLE IF NOT EXISTS settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS providers (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	protocol TEXT NOT NULL DEFAULT 'openai',
+	base_url TEXT NOT NULL,
+	key_ref TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	notes TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_credits (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+	amount REAL NOT NULL,
+	currency TEXT NOT NULL DEFAULT 'USD',
+	note TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS models (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	provider_id INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+	upstream_model_id TEXT NOT NULL,
+	display_name TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	supports_vision INTEGER NOT NULL DEFAULT 0,
+	supports_thinking INTEGER NOT NULL DEFAULT 0,
+	supports_tools INTEGER NOT NULL DEFAULT 1,
+	thinking_level TEXT NOT NULL DEFAULT '',
+	context_limit INTEGER NOT NULL DEFAULT 0,
+	output_limit INTEGER NOT NULL DEFAULT 0,
+	input_price REAL NOT NULL DEFAULT 0,
+	output_price REAL NOT NULL DEFAULT 0,
+	cache_read_price REAL NOT NULL DEFAULT 0,
+	cache_write_price REAL NOT NULL DEFAULT 0,
+	currency TEXT NOT NULL DEFAULT 'USD',
+	metadata_source TEXT NOT NULL DEFAULT 'manual',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	UNIQUE(provider_id, upstream_model_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_models_provider ON models(provider_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	request_id TEXT NOT NULL,
+	provider_id INTEGER,
+	model_id INTEGER,
+	requested_model TEXT NOT NULL DEFAULT '',
+	endpoint TEXT NOT NULL DEFAULT '',
+	stream INTEGER NOT NULL DEFAULT 0,
+	prompt_tokens INTEGER NOT NULL DEFAULT 0,
+	completion_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+	reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+	total_tokens INTEGER NOT NULL DEFAULT 0,
+	user_messages INTEGER NOT NULL DEFAULT 0,
+	assistant_messages INTEGER NOT NULL DEFAULT 0,
+	system_messages INTEGER NOT NULL DEFAULT 0,
+	tool_calls INTEGER NOT NULL DEFAULT 0,
+	cost_estimate REAL NOT NULL DEFAULT 0,
+	currency TEXT NOT NULL DEFAULT 'USD',
+	status TEXT NOT NULL DEFAULT '',
+	error_code TEXT NOT NULL DEFAULT '',
+	error_message TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_events(provider_id);
+
+CREATE TABLE IF NOT EXISTS routing_attempts (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	request_id TEXT NOT NULL,
+	attempt_index INTEGER NOT NULL,
+	provider_id INTEGER,
+	model_id INTEGER,
+	status TEXT NOT NULL DEFAULT '',
+	http_status INTEGER NOT NULL DEFAULT 0,
+	error TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attempts_request ON routing_attempts(request_id);
+`,
+	},
+	{
+		version: 2,
+		name:    "pre-first-token stream errors",
+		sql: `
+ALTER TABLE usage_events ADD COLUMN stream_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN aborted INTEGER NOT NULL DEFAULT 0;
+`,
+	},
+}
+
+// Migrate applies any pending migrations tracked via PRAGMA user_version.
+func (s *Store) Migrate() error {
+	var current int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&current); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
+	for _, m := range migrations {
+		if m.version <= current {
+			continue
+		}
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(m.sql); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SchemaVersion returns the current PRAGMA user_version.
+func (s *Store) SchemaVersion() (int, error) {
+	var v int
+	// SQLite pragma names cannot be bound; the statement is constant.
+	row := s.db.QueryRow(strings.TrimSpace(`PRAGMA user_version`))
+	err := row.Scan(&v)
+	return v, err
+}

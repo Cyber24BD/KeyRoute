@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=KeyRoute
+Comment=Local API Key & Response Manager
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/keyroute.exe %u
+Terminal=false
+Type=Application
+Icon=keyroute.exe
+Categories=Utility;
+StartupWMClass=keyroute.exe
+
+ 

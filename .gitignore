@@ -17,6 +17,7 @@ coverage.html
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/bindings/
 
 # Local runtime data
 *.db
@@ -27,6 +28,10 @@ frontend/dist/
 /data/
 /logs/
 *.log
+
+# Wails / task caches
+.task/
+wails_windows_*.syso
 
 # Environment / secrets
 .env
