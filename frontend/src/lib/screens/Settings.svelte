@@ -4,7 +4,7 @@
   import type { Status } from "../../../bindings/keyroute/models";
   import PageHeader from "../components/PageHeader.svelte";
   import {
-    Server, Save, Database, ShieldCheck, ShieldAlert, FolderOpen, Route, Zap, Info,
+    Server, Save, Database, ShieldCheck, ShieldAlert, FolderOpen, Route, Zap, Info, Clock,
   } from "lucide-svelte";
   import { errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
@@ -133,6 +133,46 @@
             <span class="chip-neutral">Fallback before first byte</span>
             <span class="chip-neutral">Capability filtered</span>
             <span class="chip-neutral">Streaming supported</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card p-6">
+      <div class="flex items-start gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-warnsoft text-warn"><Clock size={17} /></div>
+        <div class="flex-1">
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Retry &amp; fallback behaviour</h2>
+          <p class="mt-2 text-[13px] leading-relaxed text-ink2">
+            Before falling back to the next model, KeyRoute keeps the request on the same model so a warm prompt cache is not thrown away:
+          </p>
+          <div class="mt-4 space-y-3 text-[13px]">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="chip-neutral">Rate limit (429)</span>
+              <span class="text-muted">wait</span>
+              <span class="font-mono text-ink">5s → 20s → 30s → 60s → 120s</span>
+              <span class="text-muted">on the same model, then next model</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="chip-neutral">Network offline</span>
+              <span class="text-muted">background probe every 5s; request waits until internet returns, then retries the same model; no other model is tried</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="chip-neutral">Quota / auth</span>
+              <span class="text-muted">immediate fallback (no waiting) + notification</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="chip-neutral">Slow model</span>
+              <span class="text-muted">no response within 5 minutes → skip straight to the next model with the same prompt + notification</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="chip-neutral">Transient (5xx/stream)</span>
+              <span class="text-muted">one 1s same-model retry, then fallback</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="chip-warn">Manual retry</span>
+              <span class="text-muted">toggle per provider (Provider wizard) or per model (Models → Settings): retry same model only, never fall back</span>
+            </div>
           </div>
         </div>
       </div>

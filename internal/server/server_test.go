@@ -231,8 +231,10 @@ func TestAutoFallbackVisionFilterAndAllFail(t *testing.T) {
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status = %d body=%s", resp.StatusCode, body)
 	}
-	if visionCalled.Load() != 1 {
-		t.Fatalf("expected only vision model to be called, got %d calls", visionCalled.Load())
+	// Transient 502 gets one same-model retry before falling back; the
+	// text-only model is never eligible because the request has an image.
+	if visionCalled.Load() != 2 {
+		t.Fatalf("expected vision model called twice (1 retry), got %d calls", visionCalled.Load())
 	}
 	events, _ := env.store.ListUsageEvents(10)
 	if len(events) != 1 || events[0].Status != "error" {

@@ -158,7 +158,7 @@
                     <thead class="border-b border-line bg-surface2/60">
                       <tr>
                         <th class="th w-10">#</th><th class="th">Provider</th><th class="th">Model</th>
-                        <th class="th">Status</th><th class="th">HTTP</th><th class="th">Duration</th><th class="th">Error</th>
+                        <th class="th">Status</th><th class="th">Action</th><th class="th">HTTP</th><th class="th">Wait</th><th class="th">Duration</th><th class="th">Error</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -171,10 +171,24 @@
                             {#if a.status === "success"}
                               <span class="chip-ok">success</span>
                             {:else}
-                              <span class="chip-bad">error</span>
+                              <span class="chip-bad">{a.errorKind || "error"}</span>
+                            {/if}
+                          </td>
+                          <td class="td text-xs">
+                            {#if a.action === "retry_same"}
+                              <span class="chip-warn">retry same</span>
+                            {:else if a.action === "wait_network"}
+                              <span class="chip-warn">wait network</span>
+                            {:else if a.action === "pinned_error"}
+                              <span class="chip-bad">pinned</span>
+                            {:else if a.action === "fallback"}
+                              <span class="chip-neutral">fallback</span>
+                            {:else}
+                              <span class="text-muted">—</span>
                             {/if}
                           </td>
                           <td class="td num text-xs">{a.httpStatus || "—"}</td>
+                          <td class="td num text-xs">{a.waitMs ? `${(a.waitMs / 1000).toFixed(0)}s` : "—"}</td>
                           <td class="td num text-xs">{a.durationMs} ms</td>
                           <td class="td text-xs text-bad">{a.error || "—"}</td>
                         </tr>

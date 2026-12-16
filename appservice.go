@@ -258,6 +258,71 @@ func (s *AppService) GetRoutingAttempts(requestID string) ([]store.RoutingAttemp
 }
 
 // ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+func (s *AppService) ListNotifications(limit int) ([]store.Notification, error) {
+	list, err := s.runtime.Store.ListNotifications(limit)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []store.Notification{}
+	}
+	return list, nil
+}
+
+func (s *AppService) UnreadNotificationCount() (int, error) {
+	return s.runtime.Store.UnreadNotificationCount()
+}
+
+func (s *AppService) MarkNotificationRead(id int64) error {
+	return s.runtime.Store.MarkNotificationRead(id)
+}
+
+func (s *AppService) MarkAllNotificationsRead() error {
+	return s.runtime.Store.MarkAllNotificationsRead()
+}
+
+func (s *AppService) DeleteNotification(id int64) error {
+	return s.runtime.Store.DeleteNotification(id)
+}
+
+func (s *AppService) ClearNotifications() error {
+	return s.runtime.Store.ClearNotifications()
+}
+
+// NetworkOnline reports the last known internet connectivity state.
+func (s *AppService) NetworkOnline() bool {
+	if s.runtime.Network == nil {
+		return true
+	}
+	return s.runtime.Network.Online()
+}
+
+// ---------------------------------------------------------------------------
+// Retry mode (manual retry / pin)
+// ---------------------------------------------------------------------------
+
+func (s *AppService) SetProviderManualRetry(id int64, enabled bool) error {
+	p, err := s.runtime.Store.GetProvider(id)
+	if err != nil {
+		return err
+	}
+	p.ManualRetry = enabled
+	return s.runtime.Store.UpdateProvider(&p)
+}
+
+func (s *AppService) SetModelManualRetry(id int64, enabled bool) error {
+	m, err := s.runtime.Store.GetModel(id)
+	if err != nil {
+		return err
+	}
+	m.ManualRetry = enabled
+	return s.runtime.Store.UpdateModel(&m)
+}
+
+// ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 

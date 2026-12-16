@@ -68,6 +68,7 @@ type Provider struct {
 	KeyRef    string `json:"-"`
 	Account   string `json:"account"`
 	Tag       string `json:"tag"`
+	ManualRetry bool `json:"manualRetry"`
 	Enabled   bool   `json:"enabled"`
 	Notes     string `json:"notes"`
 	CreatedAt string `json:"createdAt"`
@@ -79,13 +80,14 @@ type Provider struct {
 	SpentEstimate float64 `json:"spentEstimate"`
 }
 
-const providerCols = `id, name, protocol, base_url, key_ref, account, tag, enabled, notes, created_at, updated_at`
+const providerCols = `id, name, protocol, base_url, key_ref, account, tag, manual_retry, enabled, notes, created_at, updated_at`
 
 func scanProvider(sc interface{ Scan(...any) error }) (Provider, error) {
 	var p Provider
-	var enabled int
-	err := sc.Scan(&p.ID, &p.Name, &p.Protocol, &p.BaseURL, &p.KeyRef, &p.Account, &p.Tag, &enabled, &p.Notes, &p.CreatedAt, &p.UpdatedAt)
+	var enabled, manualRetry int
+	err := sc.Scan(&p.ID, &p.Name, &p.Protocol, &p.BaseURL, &p.KeyRef, &p.Account, &p.Tag, &manualRetry, &enabled, &p.Notes, &p.CreatedAt, &p.UpdatedAt)
 	p.Enabled = enabled != 0
+	p.ManualRetry = manualRetry != 0
 	p.HasKey = p.KeyRef != ""
 	return p, err
 }
@@ -124,9 +126,9 @@ func (s *Store) CreateProvider(p *Provider) error {
 	}
 	ts := now()
 	p.CreatedAt, p.UpdatedAt = ts, ts
-	res, err := s.db.Exec(`INSERT INTO providers(name, protocol, base_url, key_ref, account, tag, enabled, notes, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.Protocol, p.BaseURL, p.KeyRef, p.Account, p.Tag, boolInt(p.Enabled), p.Notes, ts, ts)
+	res, err := s.db.Exec(`INSERT INTO providers(name, protocol, base_url, key_ref, account, tag, manual_retry, enabled, notes, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.Protocol, p.BaseURL, p.KeyRef, p.Account, p.Tag, boolInt(p.ManualRetry), boolInt(p.Enabled), p.Notes, ts, ts)
 	if err != nil {
 		return err
 	}
@@ -137,8 +139,8 @@ func (s *Store) CreateProvider(p *Provider) error {
 // UpdateProvider updates mutable provider fields.
 func (s *Store) UpdateProvider(p *Provider) error {
 	p.UpdatedAt = now()
-	_, err := s.db.Exec(`UPDATE providers SET name=?, protocol=?, base_url=?, key_ref=?, account=?, tag=?, enabled=?, notes=?, updated_at=? WHERE id=?`,
-		p.Name, p.Protocol, p.BaseURL, p.KeyRef, p.Account, p.Tag, boolInt(p.Enabled), p.Notes, p.UpdatedAt, p.ID)
+	_, err := s.db.Exec(`UPDATE providers SET name=?, protocol=?, base_url=?, key_ref=?, account=?, tag=?, manual_retry=?, enabled=?, notes=?, updated_at=? WHERE id=?`,
+		p.Name, p.Protocol, p.BaseURL, p.KeyRef, p.Account, p.Tag, boolInt(p.ManualRetry), boolInt(p.Enabled), p.Notes, p.UpdatedAt, p.ID)
 	return err
 }
 
@@ -253,6 +255,7 @@ type Model struct {
 	CacheWritePrice float64 `json:"cacheWritePrice"`
 	Currency        string  `json:"currency"`
 	MetadataSource  string  `json:"metadataSource"`
+	ManualRetry     bool    `json:"manualRetry"`
 	CreatedAt       string  `json:"createdAt"`
 	UpdatedAt       string  `json:"updatedAt"`
 }
@@ -261,21 +264,22 @@ const modelSelect = `SELECT m.id, m.provider_id, COALESCE(p.name, ''), COALESCE(
 	m.upstream_model_id, m.display_name, m.enabled, m.sort_order,
 	m.supports_vision, m.supports_thinking, m.supports_tools, m.thinking_level,
 	m.context_limit, m.output_limit, m.input_price, m.output_price, m.cache_read_price, m.cache_write_price,
-	m.currency, m.metadata_source, m.created_at, m.updated_at
+	m.currency, m.metadata_source, m.manual_retry, m.created_at, m.updated_at
 FROM models m LEFT JOIN providers p ON p.id = m.provider_id`
 
 func scanModel(sc interface{ Scan(...any) error }) (Model, error) {
 	var m Model
-	var enabled, vision, thinking, tools int
+	var enabled, vision, thinking, tools, manualRetry int
 	err := sc.Scan(&m.ID, &m.ProviderID, &m.ProviderName, &m.ProviderProtocol,
 		&m.UpstreamModelID, &m.DisplayName, &enabled, &m.SortOrder,
 		&vision, &thinking, &tools, &m.ThinkingLevel,
 		&m.ContextLimit, &m.OutputLimit, &m.InputPrice, &m.OutputPrice, &m.CacheReadPrice, &m.CacheWritePrice,
-		&m.Currency, &m.MetadataSource, &m.CreatedAt, &m.UpdatedAt)
+		&m.Currency, &m.MetadataSource, &manualRetry, &m.CreatedAt, &m.UpdatedAt)
 	m.Enabled = enabled != 0
 	m.SupportsVision = vision != 0
 	m.SupportsThinking = thinking != 0
 	m.SupportsTools = tools != 0
+	m.ManualRetry = manualRetry != 0
 	return m, err
 }
 
@@ -333,12 +337,12 @@ func (s *Store) CreateModel(m *Model) error {
 		provider_id, upstream_model_id, display_name, enabled, sort_order,
 		supports_vision, supports_thinking, supports_tools, thinking_level,
 		context_limit, output_limit, input_price, output_price, cache_read_price, cache_write_price,
-		currency, metadata_source, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		currency, metadata_source, manual_retry, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ProviderID, m.UpstreamModelID, m.DisplayName, boolInt(m.Enabled), m.SortOrder,
 		boolInt(m.SupportsVision), boolInt(m.SupportsThinking), boolInt(m.SupportsTools), m.ThinkingLevel,
 		m.ContextLimit, m.OutputLimit, m.InputPrice, m.OutputPrice, m.CacheReadPrice, m.CacheWritePrice,
-		m.Currency, m.MetadataSource, ts, ts)
+		m.Currency, m.MetadataSource, boolInt(m.ManualRetry), ts, ts)
 	if err != nil {
 		return err
 	}
@@ -381,12 +385,12 @@ func (s *Store) UpdateModel(m *Model) error {
 		display_name=?, enabled=?, sort_order=?,
 		supports_vision=?, supports_thinking=?, supports_tools=?, thinking_level=?,
 		context_limit=?, output_limit=?, input_price=?, output_price=?, cache_read_price=?, cache_write_price=?,
-		currency=?, metadata_source=?, updated_at=?
+		currency=?, metadata_source=?, manual_retry=?, updated_at=?
 		WHERE id=?`,
 		m.DisplayName, boolInt(m.Enabled), m.SortOrder,
 		boolInt(m.SupportsVision), boolInt(m.SupportsThinking), boolInt(m.SupportsTools), m.ThinkingLevel,
 		m.ContextLimit, m.OutputLimit, m.InputPrice, m.OutputPrice, m.CacheReadPrice, m.CacheWritePrice,
-		m.Currency, m.MetadataSource, m.UpdatedAt, m.ID)
+		m.Currency, m.MetadataSource, boolInt(m.ManualRetry), m.UpdatedAt, m.ID)
 	return err
 }
 

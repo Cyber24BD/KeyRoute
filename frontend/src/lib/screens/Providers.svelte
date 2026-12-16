@@ -48,7 +48,7 @@
     wizardExisting = {
       id: p.id, name: p.name, protocol: p.protocol, baseUrl: p.baseUrl,
       apiKey: "", clearKey: false, account: p.account ?? "", tag: p.tag ?? "",
-      enabled: p.enabled, notes: p.notes,
+      manualRetry: p.manualRetry ?? false, enabled: p.enabled, notes: p.notes,
     };
     wizardOpen = true;
   }
@@ -69,7 +69,7 @@
       await AppService.UpdateProvider({
         id: p.id, name: p.name, protocol: p.protocol, baseUrl: p.baseUrl,
         apiKey: "", clearKey: false, account: p.account ?? "", tag: p.tag ?? "",
-        enabled: !p.enabled, notes: p.notes,
+        manualRetry: p.manualRetry ?? false, enabled: !p.enabled, notes: p.notes,
       });
       await load();
     } catch (e) {
@@ -169,6 +169,9 @@
                 <span class="chip-info"><ShieldCheck size={11} />Key stored</span>
               {:else}
                 <span class="chip-warn"><ShieldAlert size={11} />No key</span>
+              {/if}
+              {#if p.manualRetry}
+                <span class="chip-warn" title="Manual retry only: never falls back to another provider/model">Manual retry</span>
               {/if}
             </div>
 

@@ -75,6 +75,9 @@ type RoutingAttempt struct {
 	Status       string `json:"status"`
 	HTTPStatus   int    `json:"httpStatus"`
 	Error        string `json:"error"`
+	Action       string `json:"action"`    // retry_same | wait_network | fallback | success
+	ErrorKind    string `json:"errorKind"` // auth | quota | rate_limit | server | network | slow | invalid_response | ...
+	WaitMS       int64  `json:"waitMs"`
 	DurationMS   int64  `json:"durationMs"`
 	CreatedAt    string `json:"createdAt"`
 }
@@ -85,9 +88,9 @@ func (s *Store) InsertRoutingAttempt(a *RoutingAttempt) error {
 		a.CreatedAt = now()
 	}
 	res, err := s.db.Exec(`INSERT INTO routing_attempts(
-		request_id, attempt_index, provider_id, model_id, status, http_status, error, duration_ms, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.RequestID, a.AttemptIndex, nullableID(a.ProviderID), nullableID(a.ModelID), a.Status, a.HTTPStatus, a.Error, a.DurationMS, a.CreatedAt)
+		request_id, attempt_index, provider_id, model_id, status, http_status, error, action, error_kind, wait_ms, duration_ms, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.RequestID, a.AttemptIndex, nullableID(a.ProviderID), nullableID(a.ModelID), a.Status, a.HTTPStatus, a.Error, a.Action, a.ErrorKind, a.WaitMS, a.DurationMS, a.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -98,7 +101,7 @@ func (s *Store) InsertRoutingAttempt(a *RoutingAttempt) error {
 // ListRoutingAttempts returns all attempts for a request in order.
 func (s *Store) ListRoutingAttempts(requestID string) ([]RoutingAttempt, error) {
 	rows, err := s.db.Query(`SELECT a.id, a.request_id, a.attempt_index, COALESCE(a.provider_id, 0), COALESCE(p.name, ''),
-		COALESCE(a.model_id, 0), COALESCE(m.upstream_model_id, ''), a.status, a.http_status, a.error, a.duration_ms, a.created_at
+		COALESCE(a.model_id, 0), COALESCE(m.upstream_model_id, ''), a.status, a.http_status, a.error, a.action, a.error_kind, a.wait_ms, a.duration_ms, a.created_at
 		FROM routing_attempts a
 		LEFT JOIN providers p ON p.id = a.provider_id
 		LEFT JOIN models m ON m.id = a.model_id
@@ -111,7 +114,7 @@ func (s *Store) ListRoutingAttempts(requestID string) ([]RoutingAttempt, error) 
 	for rows.Next() {
 		var a RoutingAttempt
 		if err := rows.Scan(&a.ID, &a.RequestID, &a.AttemptIndex, &a.ProviderID, &a.ProviderName,
-			&a.ModelID, &a.ModelName, &a.Status, &a.HTTPStatus, &a.Error, &a.DurationMS, &a.CreatedAt); err != nil {
+			&a.ModelID, &a.ModelName, &a.Status, &a.HTTPStatus, &a.Error, &a.Action, &a.ErrorKind, &a.WaitMS, &a.DurationMS, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

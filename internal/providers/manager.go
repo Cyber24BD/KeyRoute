@@ -29,6 +29,7 @@ type ProviderInput struct {
 	ClearKey bool   `json:"clearKey"`
 	Account  string `json:"account"`
 	Tag      string `json:"tag"`
+	ManualRetry bool `json:"manualRetry"`
 	Enabled  bool   `json:"enabled"`
 	Notes    string `json:"notes"`
 }
@@ -128,6 +129,7 @@ func (m *Manager) Create(in ProviderInput) (store.Provider, error) {
 		KeyRef:   keyRef,
 		Account:  strings.TrimSpace(in.Account),
 		Tag:      strings.TrimSpace(in.Tag),
+		ManualRetry: in.ManualRetry,
 		Enabled:  in.Enabled,
 		Notes:    strings.TrimSpace(in.Notes),
 	}
@@ -182,6 +184,7 @@ func (m *Manager) Update(in ProviderInput) (store.Provider, error) {
 	existing.KeyRef = keyRef
 	existing.Account = strings.TrimSpace(in.Account)
 	existing.Tag = strings.TrimSpace(in.Tag)
+	existing.ManualRetry = in.ManualRetry
 	existing.Enabled = in.Enabled
 	existing.Notes = strings.TrimSpace(in.Notes)
 	if err := m.store.UpdateProvider(&existing); err != nil {

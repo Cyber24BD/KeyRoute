@@ -137,6 +137,32 @@ ALTER TABLE providers ADD COLUMN account TEXT NOT NULL DEFAULT '';
 ALTER TABLE providers ADD COLUMN tag TEXT NOT NULL DEFAULT '';
 `,
 	},
+	{
+		version: 5,
+		name:    "retry policy, notifications, manual retry flags",
+		sql: `
+ALTER TABLE routing_attempts ADD COLUMN action TEXT NOT NULL DEFAULT '';
+ALTER TABLE routing_attempts ADD COLUMN error_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE routing_attempts ADD COLUMN wait_ms INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS notifications (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	kind TEXT NOT NULL DEFAULT '',
+	severity TEXT NOT NULL DEFAULT 'warning',
+	title TEXT NOT NULL DEFAULT '',
+	message TEXT NOT NULL DEFAULT '',
+	provider_id INTEGER,
+	model_id INTEGER,
+	read INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(read);
+
+ALTER TABLE providers ADD COLUMN manual_retry INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE models ADD COLUMN manual_retry INTEGER NOT NULL DEFAULT 0;
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.

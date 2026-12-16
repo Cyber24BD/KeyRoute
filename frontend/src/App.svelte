@@ -13,6 +13,7 @@
   } from "lucide-svelte";
   import Logo from "./lib/components/Logo.svelte";
   import ToastHost from "./lib/components/ToastHost.svelte";
+  import NotificationsBell from "./lib/components/NotificationsBell.svelte";
   import Dashboard from "./lib/screens/Dashboard.svelte";
   import Providers from "./lib/screens/Providers.svelte";
   import Models from "./lib/screens/Models.svelte";
@@ -46,6 +47,7 @@
   let dark = $state(false);
   let endpoint = $state("http://127.0.0.1:11435/v1");
   let online = $state(false);
+  let netOnline = $state(true);
 
   function applyTheme(isDark: boolean) {
     dark = isDark;
@@ -71,6 +73,11 @@
         online = true;
       })
       .catch(() => (online = false));
+    const netTimer = setInterval(() => {
+      AppService.NetworkOnline().then((v) => (netOnline = v)).catch(() => {});
+    }, 5000);
+    AppService.NetworkOnline().then((v) => (netOnline = v)).catch(() => {});
+    return () => clearInterval(netTimer);
   });
 </script>
 
@@ -132,7 +139,15 @@
     </div>
   </aside>
 
-  <main class="min-w-0 flex-1 overflow-y-auto">
+  <main class="relative min-w-0 flex-1 overflow-y-auto">
+    <!-- Top bar -->
+    <div class="sticky top-0 z-20 flex items-center justify-between border-b border-line bg-bg/85 px-7 py-2.5 backdrop-blur">
+      <div class="flex items-center gap-2 text-xs text-muted">
+        <span class="inline-block h-1.5 w-1.5 rounded-full {netOnline ? 'bg-ok' : 'bg-warn'}"></span>
+        {netOnline ? "Internet reachable" : "Internet offline — network waits active"}
+      </div>
+      <NotificationsBell />
+    </div>
     <div class="mx-auto max-w-[1120px] px-7 py-7">
       {#if tab === "dashboard"}
         <Dashboard onNavigate={(t) => (tab = t as Tab)} />

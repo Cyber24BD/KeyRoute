@@ -19,6 +19,7 @@ import (
 type StreamHandle struct {
 	Events <-chan []byte
 	done   <-chan struct{}
+	cancel context.CancelFunc
 	errMu  sync.Mutex
 	err    error
 }
@@ -42,24 +43,48 @@ func (h *StreamHandle) Err() error {
 	return h.err
 }
 
-// Close waits for the stream pump to finish. Cancelling the request context is
-// what stops an active upstream stream early.
+// Close cancels the upstream request and waits for the pump to finish.
 func (h *StreamHandle) Close() {
 	if h == nil {
 		return
+	}
+	if h.cancel != nil {
+		h.cancel()
 	}
 	<-h.done
 }
 
 // StartChatStream opens a streaming chat completion against one upstream.
 // It returns an error only if the upstream fails before the first event is
-// ready to forward, which lets the router fall back cleanly.
+// ready to forward, which lets the router fall back cleanly. A slow upstream
+// that produces no first event within DefaultAttemptTimeout is reported as a
+// slow-model error.
 func StartChatStream(ctx context.Context, target ChatTarget, body map[string]any) (*StreamHandle, error) {
-	protocol := normalizeProtocol(target.Protocol)
-	if protocol == ProtocolAnthropic {
-		return startStream(ctx, target, body, buildAnthropicStreamRequest, convertAnthropicStreamEvent)
+	return StartChatStreamTimeout(ctx, target, body, DefaultAttemptTimeout)
+}
+
+// StartChatStreamTimeout is StartChatStream with an explicit time-to-first-
+// event bound. Once the first event arrives, generation may continue for as
+// long as the client keeps the connection open.
+func StartChatStreamTimeout(parent context.Context, target ChatTarget, body map[string]any, timeout time.Duration) (*StreamHandle, error) {
+	if timeout <= 0 {
+		timeout = DefaultAttemptTimeout
 	}
-	return startStream(ctx, target, body, buildOpenAIStreamRequest, openAIStreamEvent)
+	reqCtx, cancel := context.WithCancel(parent)
+	protocol := normalizeProtocol(target.Protocol)
+	var handle *StreamHandle
+	var err error
+	if protocol == ProtocolAnthropic {
+		handle, err = startStream(reqCtx, parent, target, body, timeout, cancel, buildAnthropicStreamRequest, convertAnthropicStreamEvent)
+	} else {
+		handle, err = startStream(reqCtx, parent, target, body, timeout, cancel, buildOpenAIStreamRequest, openAIStreamEvent)
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	handle.cancel = cancel
+	return handle, nil
 }
 
 func buildOpenAIStreamRequest(target ChatTarget, body map[string]any) (string, map[string]string, []byte, error) {
@@ -113,9 +138,11 @@ func openAIStreamEvent(data string, _ string) ([]byte, error) {
 type streamConverter func(data, model string) ([]byte, error)
 
 func startStream(
-	ctx context.Context,
+	reqCtx, parent context.Context,
 	target ChatTarget,
 	body map[string]any,
+	timeout time.Duration,
+	cancel context.CancelFunc,
 	build func(ChatTarget, map[string]any) (string, map[string]string, []byte, error),
 	convert func(data, model string) ([]byte, error),
 ) (*StreamHandle, error) {
@@ -123,7 +150,7 @@ func startStream(
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
 	}
@@ -132,12 +159,12 @@ func startStream(
 	}
 	resp, err := streamHTTPClient.Do(req)
 	if err != nil {
-		return nil, &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
+		return nil, wrapTransportError(parent, err, timeout, cancel)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, &UpstreamError{Kind: ClassifyStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: errorMessageFromBody(errBody)}
+		return nil, ClassifyFailure(resp.StatusCode, resp.Header, errBody)
 	}
 
 	events := make(chan []byte, 64)
@@ -155,7 +182,7 @@ func startStream(
 			select {
 			case events <- evt:
 				return true
-			case <-ctx.Done():
+			case <-reqCtx.Done():
 				return false
 			}
 		}
@@ -196,16 +223,25 @@ func startStream(
 	}()
 
 	// Peek the first event so failures before any output can trigger fallback.
+	// A timer enforces the slow-model bound until the first event arrives.
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	var first []byte
 	select {
 	case ev, ok := <-events:
 		if !ok {
 			<-upstreamDone
+			if parent.Err() != nil {
+				return nil, parent.Err()
+			}
 			return nil, &UpstreamError{Kind: ErrInvalid, Message: "upstream returned an empty stream"}
 		}
 		first = ev
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	case <-timer.C:
+		// Per-attempt time budget expired before any content: slow model.
+		return nil, NewSlowError(timeout)
+	case <-parent.Done():
+		return nil, parent.Err()
 	}
 
 	out := make(chan []byte, 64)
@@ -215,15 +251,15 @@ func startStream(
 		defer close(out)
 		select {
 		case out <- first:
-		case <-ctx.Done():
-			handle.setErr(ctx.Err())
+		case <-parent.Done():
+			handle.setErr(parent.Err())
 			return
 		}
 		for ev := range events {
 			select {
 			case out <- ev:
-			case <-ctx.Done():
-				handle.setErr(ctx.Err())
+			case <-parent.Done():
+				handle.setErr(parent.Err())
 				return
 			}
 		}

@@ -219,6 +219,7 @@
                   {#if m.supportsVision}<span class="chip-violet"><Eye size={11} />vision</span>{/if}
                   {#if m.supportsThinking}<span class="chip-info"><Brain size={11} />thinking{m.thinkingLevel ? `:${m.thinkingLevel}` : ""}</span>{/if}
                   {#if m.supportsTools}<span class="chip-ok"><Wrench size={11} />tools</span>{/if}
+                  {#if m.manualRetry}<span class="chip-warn" title="Manual retry only: no cross-model fallback">manual</span>{/if}
                 </div>
               </td>
               <td class="td">
@@ -295,6 +296,11 @@
             <input type="checkbox" class="accent-accent" bind:checked={editing.enabled} />
             <Check size={15} class="text-muted" /> <span class="font-medium">Enabled</span>
             <span class="text-xs text-muted">in auto routing</span>
+          </label>
+          <label class="col-span-2 flex cursor-pointer items-center gap-2.5 rounded-xl border border-line px-3.5 py-2.5 text-[13px] transition has-[:checked]:border-warn/40 has-[:checked]:bg-warnsoft/60">
+            <input type="checkbox" class="accent-amber-600" bind:checked={editing.manualRetry} />
+            <Route size={15} class="text-muted" /> <span class="font-medium">Manual retry only</span>
+            <span class="text-xs text-muted">— retry this model with waits; never fall back to the next model</span>
           </label>
         </div>
       </fieldset>

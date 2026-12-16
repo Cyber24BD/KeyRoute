@@ -29,7 +29,7 @@
   let form = $state<ProviderInput>(
     seed ?? {
       id: 0, name: "", protocol: "openai", baseUrl: "", apiKey: "", clearKey: false,
-      account: "", tag: "", enabled: true, notes: "",
+      account: "", tag: "", manualRetry: false, enabled: true, notes: "",
     }
   );
   let providerId = $state<number>(seed?.id ?? 0);
@@ -298,6 +298,12 @@
             <input type="checkbox" class="accent-accent" bind:checked={form.enabled} />
             <span class="font-medium">Enabled</span>
             <span class="text-xs text-muted">— disabled providers are skipped by the auto router</span>
+          </label>
+
+          <label class="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-line bg-surface2/50 px-3.5 py-3 text-sm">
+            <input type="checkbox" class="accent-accent" bind:checked={form.manualRetry} />
+            <span class="font-medium">Manual retry only</span>
+            <span class="text-xs text-muted">— when this provider fails, retry the same model with waits and never fall back to another model/provider</span>
           </label>
 
           {#if testOk === true}

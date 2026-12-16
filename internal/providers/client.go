@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,13 +17,15 @@ import (
 type ErrorKind string
 
 const (
-	ErrNetwork   ErrorKind = "network"
-	ErrAuth      ErrorKind = "auth"
-	ErrRateLimit ErrorKind = "rate_limit"
-	ErrServer    ErrorKind = "server"
+	ErrNetwork    ErrorKind = "network"
+	ErrAuth       ErrorKind = "auth"
+	ErrQuota      ErrorKind = "quota"
+	ErrRateLimit  ErrorKind = "rate_limit"
+	ErrServer     ErrorKind = "server"
 	ErrBadRequest ErrorKind = "bad_request"
-	ErrNotFound  ErrorKind = "not_found"
-	ErrInvalid   ErrorKind = "invalid_response"
+	ErrNotFound   ErrorKind = "not_found"
+	ErrInvalid    ErrorKind = "invalid_response"
+	ErrSlow       ErrorKind = "slow"
 )
 
 // UpstreamError carries a classified provider failure.
@@ -30,6 +33,9 @@ type UpstreamError struct {
 	Kind       ErrorKind
 	HTTPStatus int
 	Message    string
+	// RetryAfter is the wait hint parsed from Retry-After or rate-limit reset
+	// headers, if the provider supplied one. Zero means unknown.
+	RetryAfter time.Duration
 }
 
 func (e *UpstreamError) Error() string {
@@ -44,6 +50,8 @@ func ClassifyStatus(status int) ErrorKind {
 	switch {
 	case status == 401 || status == 403:
 		return ErrAuth
+	case status == 402:
+		return ErrQuota
 	case status == 404:
 		return ErrNotFound
 	case status == 429:
@@ -57,9 +65,91 @@ func ClassifyStatus(status int) ErrorKind {
 	}
 }
 
+// ClassifyFailure refines the error kind using status code, response body and
+// response headers so the router can distinguish quota/billing blocks from
+// retryable rate limits and pull provider retry hints.
+func ClassifyFailure(status int, headers http.Header, body []byte) *UpstreamError {
+	kind := ClassifyStatus(status)
+	msg := errorMessageFromBody(body)
+	lowered := strings.ToLower(msg)
+	if status == 429 {
+		// Quota/billing exhaustion is not transient: waiting will not help.
+		if containsAny(lowered, "insufficient_quota", "insufficient quota", "quota exceeded", "billing_hard_limit", "billing hard limit", "out of credits", "insufficient balance", "payment required", "exceeded your current quota") {
+			kind = ErrQuota
+		}
+	}
+	return &UpstreamError{
+		Kind:       kind,
+		HTTPStatus: status,
+		Message:    msg,
+		RetryAfter: retryAfterFromHeaders(headers),
+	}
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryAfterFromHeaders reads standard and vendor rate-limit reset hints.
+func retryAfterFromHeaders(h http.Header) time.Duration {
+	if h == nil {
+		return 0
+	}
+	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+			return time.Duration(secs) * time.Second
+		}
+		if t, err := http.ParseTime(v); err == nil {
+			if d := time.Until(t); d > 0 {
+				return d
+			}
+		}
+	}
+	// Seconds-scale reset headers.
+	for _, key := range []string{
+		"x-ratelimit-reset-requests", "x-ratelimit-reset-tokens",
+		"anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset",
+	} {
+		if v := strings.TrimSpace(h.Get(key)); v != "" {
+			if d, err := parseResetDuration(v); err == nil && d > 0 {
+				return d
+			}
+		}
+	}
+	// Unix-timestamp reset headers (common OpenAI style, seconds since epoch).
+	for _, key := range []string{"x-ratelimit-reset-requests", "x-ratelimit-reset-tokens", "ratelimit-reset"} {
+		if v := strings.TrimSpace(h.Get(key)); v != "" {
+			if ts, err := strconv.ParseFloat(v, 64); err == nil {
+				if ts > 1_000_000_000 {
+					if d := time.Until(time.Unix(int64(ts), 0)); d > 0 {
+						return d
+					}
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// parseResetDuration parses Go-style duration text like "1s", "6m0s", "250ms".
+func parseResetDuration(v string) (time.Duration, error) {
+	if d, err := time.ParseDuration(v); err == nil {
+		return d, nil
+	}
+	if secs, err := strconv.ParseFloat(v, 64); err == nil {
+		return time.Duration(secs * float64(time.Second)), nil
+	}
+	return 0, errors.New("unrecognised reset duration")
+}
+
 // Retryable reports whether the router should try the next candidate model for
-// this error kind. All failures before first byte trigger fallback, matching
-// the product decision.
+// this error kind. Classified retry policy lives in the router; every kind can
+// still fall back to the next candidate eventually.
 func (e *UpstreamError) Retryable() bool { return true }
 
 // Usage holds normalized token usage from an upstream response.
@@ -78,6 +168,40 @@ type ChatTarget struct {
 	BaseURL    string
 	APIKey     string
 	UpstreamID string
+}
+
+// NewSlowError builds a classified slow-model error for a call that produced
+// no response within the per-attempt time budget.
+func NewSlowError(timeout time.Duration) *UpstreamError {
+	return &UpstreamError{
+		Kind:    ErrSlow,
+		Message: fmt.Sprintf("no response within %s", timeout.Round(time.Second)),
+	}
+}
+
+// isTimeoutErr reports whether an HTTP client error was caused by a timeout.
+func isTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ne interface{ Timeout() bool }
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// wrapTransportError classifies a transport error as slow (timeout) or network.
+func wrapTransportError(ctx context.Context, err error, timeout time.Duration, localCancel context.CancelFunc) error {
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || isTimeoutErr(err)) && ctx.Err() == nil {
+		return NewSlowError(timeout)
+	}
+	if localCancel != nil && ctx.Err() == nil {
+		// The local per-attempt timeout fired while the request context is
+		// still alive: same as a slow model.
+		return NewSlowError(timeout)
+	}
+	return &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
 }
 
 // ChatResult is a non-streaming upstream response in OpenAI format.
@@ -157,16 +281,31 @@ func ContentHasImage(raw json.RawMessage) bool {
 	return false
 }
 
-// DoChatNonStream sends a non-streaming chat completion to one upstream.
+// DefaultAttemptTimeout bounds a single upstream attempt before it is
+// classified as a slow-model failure.
+const DefaultAttemptTimeout = 5 * time.Minute
+
+// DoChatNonStream sends a non-streaming chat completion to one upstream,
+// bounding the whole attempt by DefaultAttemptTimeout.
 func DoChatNonStream(ctx context.Context, target ChatTarget, body map[string]any) (*ChatResult, error) {
-	protocol := normalizeProtocol(target.Protocol)
-	if protocol == ProtocolAnthropic {
-		return doAnthropicChat(ctx, target, body)
-	}
-	return doOpenAIChat(ctx, target, body)
+	return DoChatNonStreamTimeout(ctx, target, body, DefaultAttemptTimeout)
 }
 
-func doOpenAIChat(ctx context.Context, target ChatTarget, body map[string]any) (*ChatResult, error) {
+// DoChatNonStreamTimeout is DoChatNonStream with an explicit per-attempt bound.
+func DoChatNonStreamTimeout(ctx context.Context, target ChatTarget, body map[string]any, timeout time.Duration) (*ChatResult, error) {
+	if timeout <= 0 {
+		timeout = DefaultAttemptTimeout
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	protocol := normalizeProtocol(target.Protocol)
+	if protocol == ProtocolAnthropic {
+		return doAnthropicChat(attemptCtx, ctx, target, body, timeout, cancel)
+	}
+	return doOpenAIChat(attemptCtx, ctx, target, body, timeout, cancel)
+}
+
+func doOpenAIChat(ctx, parent context.Context, target ChatTarget, body map[string]any, timeout time.Duration, cancel context.CancelFunc) (*ChatResult, error) {
 	forward := shallowCopy(body)
 	forward["model"] = target.UpstreamID
 	delete(forward, "stream")
@@ -190,15 +329,15 @@ func doOpenAIChat(ctx context.Context, target ChatTarget, body map[string]any) (
 
 	resp, err := upstreamHTTPClient.Do(req)
 	if err != nil {
-		return nil, &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
+		return nil, wrapTransportError(parent, err, timeout, cancel)
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return nil, &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
+		return nil, wrapTransportError(parent, err, timeout, cancel)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &UpstreamError{Kind: ClassifyStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: errorMessageFromBody(respBody)}
+		return nil, ClassifyFailure(resp.StatusCode, resp.Header, respBody)
 	}
 	usage, err := parseOpenAIUsage(respBody)
 	if err != nil {
@@ -306,7 +445,7 @@ func shallowCopy(m map[string]any) map[string]any {
 // Anthropic-compatible adapter
 // ---------------------------------------------------------------------------
 
-func doAnthropicChat(ctx context.Context, target ChatTarget, body map[string]any) (*ChatResult, error) {
+func doAnthropicChat(ctx, parent context.Context, target ChatTarget, body map[string]any, timeout time.Duration, cancel context.CancelFunc) (*ChatResult, error) {
 	payload, err := convertOpenAIToAnthropicRequest(target.UpstreamID, body)
 	if err != nil {
 		return nil, err
@@ -325,15 +464,15 @@ func doAnthropicChat(ctx context.Context, target ChatTarget, body map[string]any
 
 	resp, err := upstreamHTTPClient.Do(req)
 	if err != nil {
-		return nil, &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
+		return nil, wrapTransportError(parent, err, timeout, cancel)
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return nil, &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
+		return nil, wrapTransportError(parent, err, timeout, cancel)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &UpstreamError{Kind: ClassifyStatus(resp.StatusCode), HTTPStatus: resp.StatusCode, Message: errorMessageFromBody(respBody)}
+		return nil, ClassifyFailure(resp.StatusCode, resp.Header, respBody)
 	}
 	converted, usage, err := convertAnthropicResponseToOpenAI(respBody, target.UpstreamID)
 	if err != nil {
@@ -657,5 +796,7 @@ func convertAnthropicResponseToOpenAI(body []byte, model string) ([]byte, Usage,
 	return b, usage, err
 }
 
-// upstreamHTTPClient is shared by discovery and proxy calls.
-var upstreamHTTPClient = &http.Client{Timeout: 5 * time.Minute}
+// upstreamHTTPClient is shared by discovery and non-streaming proxy calls.
+// Timeouts are enforced per attempt via context so slow responses classify as
+// slow-model failures rather than generic network errors.
+var upstreamHTTPClient = &http.Client{Timeout: 0}

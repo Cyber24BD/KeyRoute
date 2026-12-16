@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -9,8 +10,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"keyroute/internal/network"
 	"keyroute/internal/providers"
 	"keyroute/internal/router"
 	"keyroute/internal/store"
@@ -20,9 +23,9 @@ import (
 const maxRequestBody = 32 << 20 // 32 MiB
 
 type chatRequest struct {
-	raw   map[string]any
-	model string
-	needs router.Needs
+	raw    map[string]any
+	model  string
+	needs  router.Needs
 	counts usage.MessageCounts
 }
 
@@ -52,6 +55,52 @@ func isAutoModel(model string) bool {
 	return model == "" || strings.EqualFold(model, "auto")
 }
 
+// notifyDedup prevents repeated identical alerts from spamming the list.
+type notifyDedup struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (s *Server) emitNotification(kind, severity, title, message string, cand router.Candidate) {
+	if s.opts.Store == nil {
+		return
+	}
+	key := fmt.Sprintf("%s|%d|%d", kind, cand.Provider.ID, cand.Model.ID)
+	s.notifyMu.Lock()
+	if s.notifyLast == nil {
+		s.notifyLast = map[string]time.Time{}
+	}
+	if t, ok := s.notifyLast[key]; ok && time.Since(t) < 5*time.Minute {
+		s.notifyMu.Unlock()
+		return
+	}
+	s.notifyLast[key] = time.Now()
+	s.notifyMu.Unlock()
+
+	_ = s.opts.Store.InsertNotification(&store.Notification{
+		Kind:       kind,
+		Severity:   severity,
+		Title:      title,
+		Message:    message,
+		ProviderID: cand.Provider.ID,
+		ModelID:    cand.Model.ID,
+	})
+}
+
+func (s *Server) policy() router.Policy {
+	if s.opts.Policy != nil {
+		return *s.opts.Policy
+	}
+	return router.DefaultPolicy()
+}
+
+// callOutcome captures one upstream call attempt.
+type callOutcome struct {
+	result *providers.ChatResult
+	handle *providers.StreamHandle
+	err    error
+}
+
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeChatRequest(r)
 	if err != nil {
@@ -77,48 +126,143 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	requestID := newRequestID()
 	started := time.Now()
 	endpoint := "/v1/chat/completions"
+	policy := s.policy()
 
 	var lastErr error
 	var lastStatus int
-	for i, cand := range candidates {
-		attemptStart := time.Now()
+	attemptIndex := 0
+	attemptTotal := 0
+
+	for _, cand := range candidates {
+		pinSameModel := cand.Model.ManualRetry || cand.Provider.ManualRetry
 		apiKey, keyErr := s.resolveKey(cand.Provider)
 		if keyErr != nil {
 			lastErr = fmt.Errorf("provider %s: %w", cand.Provider.Name, keyErr)
 			lastStatus = http.StatusUnauthorized
-			s.recordAttempt(requestID, i+1, cand, "error", http.StatusUnauthorized, lastErr.Error(), time.Since(attemptStart))
+			attemptIndex++
+			attemptTotal++
+			s.recordAttempt(requestID, attemptIndex, cand, "error", http.StatusUnauthorized, "auth", lastErr.Error(), "fallback", 0, time.Since(started))
+			s.emitNotification("auth", "error", "Provider key error",
+				fmt.Sprintf("%s: %s", cand.Provider.Name, keyErr.Error()), cand)
+			if pinSameModel {
+				break
+			}
 			continue
 		}
 		target := cand.Target(apiKey)
 
-		if req.needs.Stream {
-			handle, streamErr := providers.StartChatStream(r.Context(), target, req.raw)
-			if streamErr != nil {
+		rateLimitWaits := 0
+		transientRetries := 0
+
+		for {
+			attemptStart := time.Now()
+			attemptTotal++
+
+			if req.needs.Stream {
+				handle, streamErr := providers.StartChatStreamTimeout(r.Context(), target, req.raw, policy.AttemptTimeout)
+				if streamErr == nil {
+					attemptIndex++
+					s.recordAttempt(requestID, attemptIndex, cand, "success", http.StatusOK, "", "", "success", 0, time.Since(attemptStart))
+					s.finishStream(w, r, req, cand, handle, requestID, endpoint, attemptIndex, started)
+					return
+				}
+				// Classify and decide.
+				decision := policy.NextFailure(streamErr, rateLimitWaits, transientRetries)
 				lastErr = streamErr
 				lastStatus = statusFromErr(streamErr)
-				s.recordAttempt(requestID, i+1, cand, "error", lastStatus, streamErr.Error(), time.Since(attemptStart))
+				attemptIndex++
+				act := actionName(decision.Action)
+				if decision.Action == router.ActionFallback && pinSameModel {
+					act = "pinned_error"
+				}
+				waitStart := time.Now()
+				s.recordAttempt(requestID, attemptIndex, cand, "error", lastStatus, errorKind(streamErr), streamErr.Error(), act, decision.Wait.Milliseconds(), time.Since(attemptStart))
+
+				if decision.Action == router.ActionFallback {
+					s.notifyForFailure(streamErr, cand)
+					if pinSameModel {
+						lastErr = fmt.Errorf("manual retry pinned to %s/%s: %w", cand.Provider.Name, cand.Model.UpstreamModelID, streamErr)
+						break
+					}
+					break
+				}
+				if decision.Action == router.ActionWaitNetwork {
+					transientRetries++
+					if err := s.waitForNetwork(r.Context(), requestID); err != nil {
+						lastErr = err
+						lastStatus = http.StatusBadGateway
+						break
+					}
+					_ = waitStart
+					continue
+				}
+				// ActionRetrySameModel
+				if decision.Kind == providers.ErrRateLimit {
+					rateLimitWaits++
+				} else {
+					transientRetries++
+				}
+				if err := s.sleep(r.Context(), decision.Wait); err != nil {
+					// Client went away while waiting.
+					s.recordFailure(req, requestID, endpoint, attemptTotal, time.Since(started), 499, err)
+					return
+				}
 				continue
 			}
-			s.recordAttempt(requestID, i+1, cand, "success", http.StatusOK, "", time.Since(attemptStart))
-			s.finishStream(w, r, req, cand, handle, requestID, endpoint, i+1, started)
-			return
-		}
 
-		result, chatErr := providers.DoChatNonStream(r.Context(), target, req.raw)
-		if chatErr != nil {
+			result, chatErr := providers.DoChatNonStreamTimeout(r.Context(), target, req.raw, policy.AttemptTimeout)
+			if chatErr == nil {
+				attemptIndex++
+				s.recordAttempt(requestID, attemptIndex, cand, "success", result.HTTPStatus, "", "", "success", 0, time.Since(attemptStart))
+				s.recordSuccess(req, cand, result.Usage, usage.CountResponseToolCalls(result.Body), requestID, endpoint, attemptIndex, time.Since(started), false)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-KeyRoute-Request-Id", requestID)
+				w.Header().Set("X-KeyRoute-Model", cand.Model.UpstreamModelID)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(result.Body)
+				return
+			}
+			decision := policy.NextFailure(chatErr, rateLimitWaits, transientRetries)
 			lastErr = chatErr
 			lastStatus = statusFromErr(chatErr)
-			s.recordAttempt(requestID, i+1, cand, "error", lastStatus, chatErr.Error(), time.Since(attemptStart))
-			continue
+			attemptIndex++
+			act := actionName(decision.Action)
+			if decision.Action == router.ActionFallback && pinSameModel {
+				act = "pinned_error"
+			}
+			s.recordAttempt(requestID, attemptIndex, cand, "error", lastStatus, errorKind(chatErr), chatErr.Error(), act, decision.Wait.Milliseconds(), time.Since(attemptStart))
+
+			if decision.Action == router.ActionFallback {
+				s.notifyForFailure(chatErr, cand)
+				if pinSameModel {
+					lastErr = fmt.Errorf("manual retry pinned to %s/%s: %w", cand.Provider.Name, cand.Model.UpstreamModelID, chatErr)
+					break
+				}
+				break
+			}
+			if decision.Action == router.ActionWaitNetwork {
+				transientRetries++
+				if err := s.waitForNetwork(r.Context(), requestID); err != nil {
+					lastErr = err
+					lastStatus = http.StatusBadGateway
+					break
+				}
+				continue
+			}
+			// ActionRetrySameModel
+			if decision.Kind == providers.ErrRateLimit {
+				rateLimitWaits++
+			} else {
+				transientRetries++
+			}
+			if err := s.sleep(r.Context(), decision.Wait); err != nil {
+				s.recordFailure(req, requestID, endpoint, attemptTotal, time.Since(started), 499, err)
+				return
+			}
 		}
-		s.recordAttempt(requestID, i+1, cand, "success", result.HTTPStatus, "", time.Since(attemptStart))
-		s.recordSuccess(req, cand, result.Usage, usage.CountResponseToolCalls(result.Body), requestID, endpoint, i+1, time.Since(started), false)
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-KeyRoute-Request-Id", requestID)
-		w.Header().Set("X-KeyRoute-Model", cand.Model.UpstreamModelID)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(result.Body)
-		return
+		if pinSameModel {
+			break
+		}
 	}
 
 	// Every candidate failed.
@@ -129,10 +273,109 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if lastStatus == 0 {
 		lastStatus = http.StatusBadGateway
 	}
-	s.recordFailure(req, requestID, endpoint, len(candidates), time.Since(started), lastStatus, lastErr)
-	status := http.StatusBadGateway
-	writeOpenAIError(w, status, "upstream_error", msg)
+	s.recordFailure(req, requestID, endpoint, attemptTotal, time.Since(started), lastStatus, lastErr)
+	writeOpenAIError(w, http.StatusBadGateway, "upstream_error", msg)
 }
+
+func actionName(a router.Action) string {
+	switch a {
+	case router.ActionRetrySameModel:
+		return "retry_same"
+	case router.ActionWaitNetwork:
+		return "wait_network"
+	default:
+		return "fallback"
+	}
+}
+
+func errorKind(err error) string {
+	var ue *providers.UpstreamError
+	if errors.As(err, &ue) {
+		return string(ue.Kind)
+	}
+	return "other"
+}
+
+func (s *Server) notifyForFailure(err error, cand router.Candidate) {
+	var ue *providers.UpstreamError
+	if !errors.As(err, &ue) {
+		return
+	}
+	target := fmt.Sprintf("%s / %s", cand.Provider.Name, cand.Model.UpstreamModelID)
+	switch ue.Kind {
+	case providers.ErrQuota:
+		s.emitNotification("quota", "error", "Insufficient quota",
+			fmt.Sprintf("%s has no remaining credits/quota: %s", target, ue.Message), cand)
+	case providers.ErrAuth:
+		s.emitNotification("auth", "error", "Authentication failed",
+			fmt.Sprintf("%s rejected the API key: %s", target, ue.Message), cand)
+	case providers.ErrSlow:
+		s.emitNotification("slow", "warning", "Slow or unresponsive model",
+			fmt.Sprintf("%s did not respond within %s and was skipped", target, s.policy().AttemptTimeout.Round(time.Second)), cand)
+	case providers.ErrRateLimit:
+		s.emitNotification("rate_limit", "warning", "Rate limit reached",
+			fmt.Sprintf("%s stayed rate-limited after retries: %s", target, ue.Message), cand)
+	}
+}
+
+func (s *Server) sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	if s.opts.PolicySleep != nil {
+		return s.opts.PolicySleep(ctx, d)
+	}
+	if p := s.policy(); p.Sleep != nil {
+		return p.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// waitForNetwork blocks until the network monitor reports connectivity back.
+func (s *Server) waitForNetwork(ctx context.Context, requestID string) error {
+	if s.opts.Network == nil {
+		// No monitor configured: behave like a short transient wait.
+		return s.sleep(ctx, 5*time.Second)
+	}
+	s.logger.Printf("request %s: network unavailable, waiting for connectivity", requestID)
+	s.emitNetworkNotification()
+	if err := s.opts.Network.WaitOnline(ctx); err != nil {
+		return err
+	}
+	s.logger.Printf("request %s: network restored, retrying same model", requestID)
+	return nil
+}
+
+func (s *Server) emitNetworkNotification() {
+	if s.opts.Store == nil {
+		return
+	}
+	s.notifyMu.Lock()
+	if s.notifyLast == nil {
+		s.notifyLast = map[string]time.Time{}
+	}
+	if t, ok := s.notifyLast["network"]; ok && time.Since(t) < 5*time.Minute {
+		s.notifyMu.Unlock()
+		return
+	}
+	s.notifyLast["network"] = time.Now()
+	s.notifyMu.Unlock()
+	_ = s.opts.Store.InsertNotification(&store.Notification{
+		Kind:     "network",
+		Severity: "warning",
+		Title:    "Internet connection lost",
+		Message:  "Requests are waiting until connectivity is restored, then will retry the same model.",
+	})
+}
+
+var _ = network.Monitor{}
 
 func (s *Server) finishStream(
 	w http.ResponseWriter,
@@ -246,7 +489,7 @@ func statusFromErr(err error) int {
 	return http.StatusBadGateway
 }
 
-func (s *Server) recordAttempt(requestID string, index int, cand router.Candidate, status string, httpStatus int, errMsg string, dur time.Duration) {
+func (s *Server) recordAttempt(requestID string, index int, cand router.Candidate, status string, httpStatus int, errKind, errMsg, action string, waitMS int64, dur time.Duration) {
 	if s.opts.Store == nil {
 		return
 	}
@@ -258,6 +501,9 @@ func (s *Server) recordAttempt(requestID string, index int, cand router.Candidat
 		Status:       status,
 		HTTPStatus:   httpStatus,
 		Error:        errMsg,
+		Action:       action,
+		ErrorKind:    errKind,
+		WaitMS:       waitMS,
 		DurationMS:   dur.Milliseconds(),
 	})
 }

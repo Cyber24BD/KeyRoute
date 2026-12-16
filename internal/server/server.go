@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"keyroute/internal/network"
+	"keyroute/internal/router"
 	"keyroute/internal/store"
 )
 
@@ -29,6 +31,13 @@ type Options struct {
 	Version  string
 	Started  time.Time
 	Logger   *log.Logger
+	// Policy overrides the default retry-then-fallback policy.
+	Policy *router.Policy
+	// PolicySleep overrides the wait function (used by tests).
+	PolicySleep func(ctx context.Context, d time.Duration) error
+	// Network is the internet connectivity monitor used to wait for
+	// connectivity before retrying network failures.
+	Network *network.Monitor
 }
 
 // Server wraps the HTTP listener and its routes.
@@ -40,6 +49,9 @@ type Server struct {
 	mu     sync.RWMutex
 	actual int
 	ln     net.Listener
+
+	notifyMu   sync.Mutex
+	notifyLast map[string]time.Time
 }
 
 // New creates a Server with routes registered.
