@@ -30,6 +30,11 @@
   let maxProviderTokens = $derived(Math.max(1, ...(summary?.byProvider ?? []).map((p) => p.totalTokens || 0)));
   let topModels = $derived([...(summary?.byModel ?? [])].slice(0, 6));
   let maxModelTokens = $derived(Math.max(1, ...topModels.map((m) => m.totalTokens || 0)));
+
+  function spentPercent(credits: number, spent: number): number {
+    if (credits <= 0) return 0;
+    return Math.min(100, Math.max(0, Math.round((spent / credits) * 100)));
+  }
 </script>
 
 <PageHeader eyebrow="Insights" title="Usage & Value" subtitle="Lifetime tokens, messages, tool calls, and how much value each provider delivers for the credits you put in.">
@@ -140,53 +145,95 @@
     </div>
 
     <!-- Provider value analysis -->
-    <section class="card overflow-hidden">
-      <div class="flex items-start justify-between gap-4 border-b border-line px-6 py-5">
-        <div class="flex items-start gap-3">
-          <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-accentsoft text-accent"><TrendingUp size={17} /></div>
-          <div>
-            <h2 class="text-sm font-semibold tracking-[-0.01em]">Provider value analysis</h2>
-            <p class="mt-0.5 text-xs text-muted">Credits entered manually vs estimated spend. Tokens / $ shows what each provider returns per unit of credit.</p>
-          </div>
+    <section>
+      <div class="mb-4 flex items-start gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-accentsoft text-accent"><TrendingUp size={17} /></div>
+        <div>
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Provider value analysis</h2>
+          <p class="mt-0.5 text-xs text-muted">Credits entered manually vs estimated spend. Tokens / $ shows what each provider returns per unit of credit.</p>
         </div>
       </div>
-      <div class="overflow-x-auto">
-        <table class="w-full">
-          <thead class="border-b border-line bg-surface2/60">
-            <tr>
-              <th class="th">Provider</th>
-              <th class="th text-right">Requests</th>
-              <th class="th text-right">Tokens</th>
-              <th class="th text-right">Cache read</th>
-              <th class="th text-right">Hit rate</th>
-              <th class="th text-right">Cache saved</th>
-              <th class="th text-right">Credits</th>
-              <th class="th text-right">Spent est.</th>
-              <th class="th text-right">Remaining</th>
-              <th class="th text-right">Tokens / $</th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each summary.byProvider ?? [] as p (p.providerId)}
-              <tr class="border-b border-line/70 last:border-0 hover:bg-surface2/40">
-                <td class="td font-medium">{p.providerName}</td>
-                <td class="td num text-right">{formatNumber(p.requests)}</td>
-                <td class="td num text-right">{formatCompact(p.totalTokens)}</td>
-                <td class="td num text-right">{formatCompact(p.cacheReadTokens)}</td>
-                <td class="td num text-right">{p.cacheHitRate > 0 ? (p.cacheHitRate * 100).toFixed(1) + "%" : "—"}</td>
-                <td class="td num text-right text-ok">{p.cacheSavings > 0 ? formatCost(p.cacheSavings) : "—"}</td>
-                <td class="td num text-right">{formatCost(p.credits)}</td>
-                <td class="td num text-right">{formatCost(p.costEstimate)}</td>
-                <td class="td num text-right {p.remainingEstimate < 0 ? 'font-semibold text-bad' : ''}">{formatCost(p.remainingEstimate)}</td>
-                <td class="td num text-right font-semibold">{formatNumber(Math.round(p.tokensPerDollar))}</td>
-              </tr>
-            {/each}
-            {#if (summary.byProvider ?? []).length === 0}
-              <tr><td class="td py-10 text-center text-sm text-muted" colspan="10">Add providers and credits to see value analysis.</td></tr>
-            {/if}
-          </tbody>
-        </table>
-      </div>
+
+      {#if (summary.byProvider ?? []).length === 0}
+        <div class="card p-10 text-center text-sm text-muted">Add providers and credits to see value analysis.</div>
+      {:else}
+        <div class="grid gap-4 md:grid-cols-2">
+          {#each summary.byProvider ?? [] as p (p.providerId)}
+            {@const pct = spentPercent(p.credits, p.costEstimate)}
+            {@const over = p.credits > 0 && p.remainingEstimate < 0}
+            <article class="card flex flex-col p-5">
+              <!-- Header -->
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <h3 class="truncate text-[15px] font-semibold tracking-[-0.01em]">{p.providerName}</h3>
+                  <div class="mt-0.5 text-xs text-muted">
+                    <span class="num">{formatNumber(p.requests)}</span> requests · <span class="num">{formatNumber(p.toolCalls ?? 0)}</span> tool calls
+                  </div>
+                </div>
+                <div class="shrink-0 text-right">
+                  <div class="eyebrow">Tokens / $</div>
+                  <div class="num mt-1 text-xl font-semibold leading-none">
+                    {p.tokensPerDollar > 0 ? formatNumber(Math.round(p.tokensPerDollar)) : "—"}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Credits & spend -->
+              {#if p.credits > 0}
+                <div class="mt-4">
+                  <div class="flex items-baseline justify-between gap-2 text-xs">
+                    <span class="text-muted">Spent est. <span class="num font-medium text-ink2">{formatCost(p.costEstimate)}</span></span>
+                    <span class="text-muted">of <span class="num font-medium text-ink2">{formatCost(p.credits)}</span> credits</span>
+                  </div>
+                  <div class="mt-1.5 h-2 overflow-hidden rounded-full bg-surface2">
+                    <div
+                      class="h-full rounded-full transition-all {over ? 'bg-bad' : pct >= 80 ? 'bg-warn' : 'bg-ok'}"
+                      style="width: {Math.max(pct, 2)}%"
+                    ></div>
+                  </div>
+                  <div class="mt-1.5 flex items-center justify-between gap-2 text-xs">
+                    <span class="text-muted">{pct}% used</span>
+                    {#if over}
+                      <span class="chip-bad">over by {formatCost(Math.abs(p.remainingEstimate))}</span>
+                    {:else}
+                      <span class="chip-ok">{formatCost(p.remainingEstimate)} remaining</span>
+                    {/if}
+                  </div>
+                </div>
+              {:else}
+                <div class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-dashed border-line px-3 py-2.5 text-xs">
+                  <span class="text-muted">Spent est. <span class="num font-medium text-ink2">{formatCost(p.costEstimate)}</span></span>
+                  <span class="text-muted">No credits recorded yet</span>
+                </div>
+              {/if}
+
+              <!-- Metrics grid -->
+              <div class="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border border-line bg-line sm:grid-cols-4">
+                <div class="bg-surface px-3 py-2.5">
+                  <div class="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted">Tokens</div>
+                  <div class="num mt-1 text-[15px] font-semibold">{formatCompact(p.totalTokens)}</div>
+                </div>
+                <div class="bg-surface px-3 py-2.5">
+                  <div class="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted">Cache read</div>
+                  <div class="num mt-1 text-[15px] font-semibold">{formatCompact(p.cacheReadTokens)}</div>
+                </div>
+                <div class="bg-surface px-3 py-2.5">
+                  <div class="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted">Hit rate</div>
+                  <div class="num mt-1 text-[15px] font-semibold">
+                    {p.cacheHitRate > 0 ? (p.cacheHitRate * 100).toFixed(1) + "%" : "—"}
+                  </div>
+                </div>
+                <div class="bg-surface px-3 py-2.5">
+                  <div class="text-[10px] font-semibold uppercase tracking-[0.1em] text-muted">Cache saved</div>
+                  <div class="num mt-1 text-[15px] font-semibold {p.cacheSavings > 0 ? 'text-ok' : ''}">
+                    {p.cacheSavings > 0 ? formatCost(p.cacheSavings) : "—"}
+                  </div>
+                </div>
+              </div>
+            </article>
+          {/each}
+        </div>
+      {/if}
     </section>
 
     <div class="grid gap-5 lg:grid-cols-2">
@@ -234,8 +281,8 @@
               {#each (summary.byProvider ?? []).filter((p) => p.totalTokens > 0) as p (p.providerId)}
                 <div>
                   <div class="flex items-baseline justify-between gap-3">
-                    <span class="text-[13px] font-medium">{p.providerName}</span>
-                    <span class="num text-[13px] font-semibold">{formatCompact(p.totalTokens)}</span>
+                    <span class="min-w-0 truncate text-[13px] font-medium">{p.providerName}</span>
+                    <span class="num shrink-0 text-[13px] font-semibold">{formatCompact(p.totalTokens)}</span>
                   </div>
                   <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface2">
                     <div class="h-full rounded-full bg-accent/80" style="width: {Math.max(2, Math.round(((p.totalTokens || 0) / maxProviderTokens) * 100))}%"></div>

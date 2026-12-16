@@ -236,6 +236,7 @@ type ProviderUsage struct {
 	TokensPerDollar   float64 `json:"tokensPerDollar"`
 	CacheHitRate      float64 `json:"cacheHitRate"`
 	CacheSavings      float64 `json:"cacheSavings"`
+	ToolCalls         int64   `json:"toolCalls"`
 }
 
 // UsageByProvider returns per-provider aggregates joined with credits.
@@ -243,13 +244,13 @@ func (s *Store) UsageByProvider() ([]ProviderUsage, error) {
 	rows, err := s.db.Query(`SELECT p.id, p.name,
 		COALESCE(u.requests, 0), COALESCE(u.prompt_tokens, 0), COALESCE(u.completion_tokens, 0),
 		COALESCE(u.cache_read_tokens, 0), COALESCE(u.total_tokens, 0), COALESCE(u.cost, 0),
-		COALESCE(c.credits, 0), COALESCE(u.cache_savings, 0)
+		COALESCE(c.credits, 0), COALESCE(u.cache_savings, 0), COALESCE(u.tool_calls, 0)
 		FROM providers p
 		LEFT JOIN (
 			SELECT provider_id, COUNT(*) requests, SUM(prompt_tokens) prompt_tokens,
 				SUM(completion_tokens) completion_tokens, SUM(cache_read_tokens) cache_read_tokens,
 				SUM(total_tokens) total_tokens, SUM(cost_estimate) cost,
-				SUM(cache_savings) cache_savings
+				SUM(cache_savings) cache_savings, SUM(tool_calls) tool_calls
 			FROM usage_events GROUP BY provider_id
 		) u ON u.provider_id = p.id
 		LEFT JOIN (
@@ -264,7 +265,7 @@ func (s *Store) UsageByProvider() ([]ProviderUsage, error) {
 	for rows.Next() {
 		var u ProviderUsage
 		if err := rows.Scan(&u.ProviderID, &u.ProviderName, &u.Requests, &u.PromptTokens, &u.CompletionTokens,
-			&u.CacheReadTokens, &u.TotalTokens, &u.CostEstimate, &u.Credits, &u.CacheSavings); err != nil {
+			&u.CacheReadTokens, &u.TotalTokens, &u.CostEstimate, &u.Credits, &u.CacheSavings, &u.ToolCalls); err != nil {
 			return nil, err
 		}
 		if u.PromptTokens > 0 {
