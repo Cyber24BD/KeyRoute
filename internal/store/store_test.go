@@ -27,8 +27,8 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if v != 5 {
-		t.Fatalf("schema version = %d, want 5", v)
+	if v != 6 {
+		t.Fatalf("schema version = %d, want 6", v)
 	}
 }
 
@@ -176,7 +176,7 @@ func join(in []string) string {
 	return out
 }
 
-func TestRequestLogCapKeeps500(t *testing.T) {
+func TestRequestLogCapAndCursorPagination(t *testing.T) {
 	st := openTestStore(t)
 	for i := 0; i < 505; i++ {
 		e := &UsageEvent{RequestID: "r", RequestedModel: "auto", Status: "success", TotalTokens: 1}
@@ -185,28 +185,96 @@ func TestRequestLogCapKeeps500(t *testing.T) {
 		}
 		_ = st.InsertRoutingAttempt(&RoutingAttempt{RequestID: e.RequestID, AttemptIndex: 1, Status: "success"})
 	}
-	var count int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM usage_events`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != MaxRequestLogs {
-		t.Fatalf("usage_events count = %d, want %d", count, MaxRequestLogs)
-	}
-	// Routing attempts of pruned requests are removed too.
-	var attempts int
-	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM routing_attempts a WHERE NOT EXISTS (SELECT 1 FROM usage_events e WHERE e.request_id = a.request_id)`).Scan(&attempts); err != nil {
-		t.Fatal(err)
-	}
-	if attempts != 0 {
-		t.Fatalf("orphaned routing attempts = %d, want 0", attempts)
-	}
-	// Totals reflect only the retained rows.
+
+	// Lifetime analytics keep all 505 events.
 	totals, err := st.Totals()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if totals.Requests != MaxRequestLogs {
-		t.Fatalf("totals requests = %d, want %d", totals.Requests, MaxRequestLogs)
+	if totals.Requests != 505 {
+		t.Fatalf("lifetime totals requests = %d, want 505", totals.Requests)
+	}
+
+	// Rolling request_logs table is capped at 500.
+	var count int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM request_logs`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != MaxRequestLogs {
+		t.Fatalf("request_logs count = %d, want %d", count, MaxRequestLogs)
+	}
+
+	// Cursor pagination, newest first, walks all 500 rows exactly once.
+	seen := map[int64]bool{}
+	var cursor int64
+	pages := 0
+	for {
+		page, err := st.ListRequestLogs(cursor, 120)
+		if err != nil {
+			t.Fatalf("page: %v", err)
+		}
+		pages++
+		for _, it := range page.Items {
+			if seen[it.ID] {
+				t.Fatalf("duplicate id %d across pages", it.ID)
+			}
+			seen[it.ID] = true
+		}
+		// Newest first within the page.
+		for i := 1; i < len(page.Items); i++ {
+			if page.Items[i-1].ID <= page.Items[i].ID {
+				t.Fatalf("not newest-first: %d then %d", page.Items[i-1].ID, page.Items[i].ID)
+			}
+		}
+		if !page.HasMore || page.NextCursor == 0 {
+			break
+		}
+		cursor = page.NextCursor
+		if pages > 10 {
+			t.Fatal("pagination did not terminate")
+		}
+	}
+	if len(seen) != MaxRequestLogs {
+		t.Fatalf("walked %d rows, want %d", len(seen), MaxRequestLogs)
+	}
+
+	// Newest row is the one just inserted.
+	first, _ := st.ListRequestLogs(0, 1)
+	if len(first.Items) != 1 || first.Items[0].ID != 505 {
+		t.Fatalf("expected newest id 505, got %+v", first.Items)
+	}
+}
+
+func TestPrunedRequestsLoseRoutingAttempts(t *testing.T) {
+	st := openTestStore(t)
+	first := &UsageEvent{RequestID: "oldest", RequestedModel: "auto", Status: "success"}
+	if err := st.InsertUsageEvent(first); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.InsertRoutingAttempt(&RoutingAttempt{RequestID: "oldest", AttemptIndex: 1, Status: "success"})
+	for i := 0; i < MaxRequestLogs; i++ {
+		e := &UsageEvent{RequestID: "r", RequestedModel: "auto", Status: "success"}
+		if err := st.InsertUsageEvent(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var attempts int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM routing_attempts WHERE request_id = 'oldest'`).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 {
+		t.Fatalf("routing attempts of pruned request remain: %d", attempts)
+	}
+	// The pruned log is gone from request_logs but still in lifetime analytics.
+	var inLogs int
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM request_logs WHERE request_id = 'oldest'`).Scan(&inLogs)
+	if inLogs != 0 {
+		t.Fatal("oldest log should be pruned from request_logs")
+	}
+	var inUsage int
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM usage_events WHERE request_id = 'oldest'`).Scan(&inUsage)
+	if inUsage != 1 {
+		t.Fatal("oldest event should remain for lifetime analytics")
 	}
 }
 

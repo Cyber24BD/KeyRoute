@@ -38,13 +38,14 @@ type UsageEvent struct {
 	CreatedAt        string  `json:"createdAt"`
 }
 
-// MaxRequestLogs is the maximum number of request/usage events kept in the
-// database. Older rows (and their routing attempts) are pruned on insert so the
-// local database never grows unbounded.
+// MaxRequestLogs is the maximum number of request-log entries kept in the
+// rolling request_logs table (used by the Logs screen). Lifetime analytics in
+// usage_events are kept forever.
 const MaxRequestLogs = 500
 
-// InsertUsageEvent stores a usage event, fills its ID, and prunes old rows
-// beyond MaxRequestLogs.
+// InsertUsageEvent stores a usage event (kept forever for analytics) and a
+// corresponding rolling request-log entry (trimmed to the newest 500, oldest
+// deleted, plus their routing attempts).
 func (s *Store) InsertUsageEvent(e *UsageEvent) error {
 	if e.Currency == "" {
 		e.Currency = "USD"
@@ -69,24 +70,107 @@ func (s *Store) InsertUsageEvent(e *UsageEvent) error {
 	if err != nil {
 		return err
 	}
-	s.pruneRequestLogs()
+	s.insertRequestLog(e)
 	return nil
 }
 
-// pruneRequestLogs deletes usage events beyond the newest MaxRequestLogs rows
-// plus routing attempts belonging to the removed requests.
-func (s *Store) pruneRequestLogs() {
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM usage_events`).Scan(&count); err != nil || count <= MaxRequestLogs {
+// insertRequestLog appends to the rolling request_logs table and prunes entries
+// beyond MaxRequestLogs together with their routing attempts.
+func (s *Store) insertRequestLog(e *UsageEvent) {
+	_, err := s.db.Exec(`INSERT INTO request_logs(
+		request_id, provider_id, model_id, requested_model, endpoint, stream,
+		prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
+		user_messages, assistant_messages, system_messages, tool_calls,
+		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings, duration_ms, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.RequestID, nullableID(e.ProviderID), nullableID(e.ModelID), e.RequestedModel, e.Endpoint, boolInt(e.Stream),
+		e.PromptTokens, e.CompletionTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
+		e.UserMessages, e.AssistantMessages, e.SystemMessages, e.ToolCalls,
+		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings, e.DurationMS, e.CreatedAt)
+	if err != nil {
 		return
 	}
-	cutoff := count - MaxRequestLogs
+	s.pruneRequestLogs()
+}
+
+// pruneRequestLogs deletes request-log rows beyond the newest MaxRequestLogs
+// entries plus routing attempts belonging to the removed requests.
+func (s *Store) pruneRequestLogs() {
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM request_logs`).Scan(&count); err != nil || count <= MaxRequestLogs {
+		return
+	}
+	excess := count - MaxRequestLogs
 	_, _ = s.db.Exec(`DELETE FROM routing_attempts WHERE request_id IN (
-		SELECT request_id FROM usage_events ORDER BY id ASC LIMIT ?
-	)`, cutoff)
-	_, _ = s.db.Exec(`DELETE FROM usage_events WHERE id IN (
-		SELECT id FROM usage_events ORDER BY id ASC LIMIT ?
-	)`, cutoff)
+		SELECT request_id FROM request_logs ORDER BY id ASC LIMIT ?
+	)`, excess)
+	_, _ = s.db.Exec(`DELETE FROM request_logs WHERE id IN (
+		SELECT id FROM request_logs ORDER BY id ASC LIMIT ?
+	)`, excess)
+}
+
+// RequestLogPage is a newest-first page of request logs for cursor pagination.
+type RequestLogPage struct {
+	Items      []UsageEvent `json:"items"`
+	NextCursor int64        `json:"nextCursor"`
+	HasMore    bool         `json:"hasMore"`
+}
+
+// ListRequestLogs returns a newest-first page of the rolling request logs.
+// Pass cursor 0 for the first page; pass the previous page's NextCursor to
+// fetch older entries. NextCursor is 0 when there are no older entries.
+func (s *Store) ListRequestLogs(cursor int64, limit int) (RequestLogPage, error) {
+	if limit <= 0 || limit > MaxRequestLogs {
+		limit = 100
+	}
+	args := []any{}
+	filter := ""
+	if cursor > 0 {
+		filter = ` WHERE e.id < ?`
+		args = append(args, cursor)
+	}
+	args = append(args, limit+1)
+	rows, err := s.db.Query(`SELECT e.id, e.request_id, COALESCE(e.provider_id, 0), COALESCE(p.name, ''),
+		COALESCE(e.model_id, 0), COALESCE(m.upstream_model_id, ''), e.requested_model, e.endpoint, e.stream,
+		e.prompt_tokens, e.completion_tokens, e.cache_read_tokens, e.cache_write_tokens, e.reasoning_tokens, e.total_tokens,
+		e.user_messages, e.assistant_messages, e.system_messages, e.tool_calls,
+		e.cost_estimate, e.currency, e.status, e.error_code, e.error_message, e.stream_error, e.aborted, e.cache_savings, e.duration_ms, e.created_at
+		FROM request_logs e
+		LEFT JOIN providers p ON p.id = e.provider_id
+		LEFT JOIN models m ON m.id = e.model_id`+filter+`
+		ORDER BY e.id DESC LIMIT ?`, args...)
+	if err != nil {
+		return RequestLogPage{}, err
+	}
+	defer rows.Close()
+	var items []UsageEvent
+	for rows.Next() {
+		var e UsageEvent
+		var stream, aborted int
+		if err := rows.Scan(&e.ID, &e.RequestID, &e.ProviderID, &e.ProviderName,
+			&e.ModelID, &e.ModelName, &e.RequestedModel, &e.Endpoint, &stream,
+			&e.PromptTokens, &e.CompletionTokens, &e.CacheReadTokens, &e.CacheWriteTokens, &e.ReasoningTokens, &e.TotalTokens,
+			&e.UserMessages, &e.AssistantMessages, &e.SystemMessages, &e.ToolCalls,
+			&e.CostEstimate, &e.Currency, &e.Status, &e.ErrorCode, &e.ErrorMessage, &e.StreamError, &aborted, &e.CacheSavings, &e.DurationMS, &e.CreatedAt); err != nil {
+			return RequestLogPage{}, err
+		}
+		e.Stream = stream != 0
+		e.Aborted = aborted != 0
+		items = append(items, e)
+	}
+	if err := rows.Err(); err != nil {
+		return RequestLogPage{}, err
+	}
+	page := RequestLogPage{Items: items}
+	if len(items) > limit {
+		page.Items = items[:limit]
+		page.HasMore = true
+		page.NextCursor = page.Items[len(page.Items)-1].ID
+	}
+	if page.Items == nil {
+		page.Items = []UsageEvent{}
+	}
+	return page, nil
 }
 
 // RoutingAttempt records one upstream attempt made by the router.

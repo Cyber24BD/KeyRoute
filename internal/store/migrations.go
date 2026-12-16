@@ -163,6 +163,56 @@ ALTER TABLE providers ADD COLUMN manual_retry INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE models ADD COLUMN manual_retry INTEGER NOT NULL DEFAULT 0;
 `,
 	},
+	{
+		version: 6,
+		name:    "rolling request_logs table for cursor pagination",
+		sql: `
+CREATE TABLE IF NOT EXISTS request_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	request_id TEXT NOT NULL,
+	provider_id INTEGER,
+	model_id INTEGER,
+	requested_model TEXT NOT NULL DEFAULT '',
+	endpoint TEXT NOT NULL DEFAULT '',
+	stream INTEGER NOT NULL DEFAULT 0,
+	prompt_tokens INTEGER NOT NULL DEFAULT 0,
+	completion_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+	cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+	reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+	total_tokens INTEGER NOT NULL DEFAULT 0,
+	user_messages INTEGER NOT NULL DEFAULT 0,
+	assistant_messages INTEGER NOT NULL DEFAULT 0,
+	system_messages INTEGER NOT NULL DEFAULT 0,
+	tool_calls INTEGER NOT NULL DEFAULT 0,
+	cost_estimate REAL NOT NULL DEFAULT 0,
+	currency TEXT NOT NULL DEFAULT 'USD',
+	status TEXT NOT NULL DEFAULT '',
+	error_code TEXT NOT NULL DEFAULT '',
+	error_message TEXT NOT NULL DEFAULT '',
+	stream_error TEXT NOT NULL DEFAULT '',
+	aborted INTEGER NOT NULL DEFAULT 0,
+	cache_savings REAL NOT NULL DEFAULT 0,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_request_logs_id ON request_logs(id DESC);
+
+INSERT INTO request_logs(
+	request_id, provider_id, model_id, requested_model, endpoint, stream,
+	prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
+	user_messages, assistant_messages, system_messages, tool_calls,
+	cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings, duration_ms, created_at)
+SELECT request_id, provider_id, model_id, requested_model, endpoint, stream,
+	prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
+	user_messages, assistant_messages, system_messages, tool_calls,
+	cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings, duration_ms, created_at
+FROM usage_events
+ORDER BY id DESC
+LIMIT 500;
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.

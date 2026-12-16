@@ -258,6 +258,12 @@ func (s *AppService) RequestLogCap() int {
 	return store.MaxRequestLogs
 }
 
+// ListRequestLogs returns a newest-first page of the rolling request logs.
+// Pass cursor 0 for the first page, then the previous page's nextCursor.
+func (s *AppService) ListRequestLogs(cursor int64, limit int) (store.RequestLogPage, error) {
+	return s.runtime.Store.ListRequestLogs(cursor, limit)
+}
+
 func (s *AppService) GetRoutingAttempts(requestID string) ([]store.RoutingAttempt, error) {
 	return s.runtime.Store.ListRoutingAttempts(requestID)
 }

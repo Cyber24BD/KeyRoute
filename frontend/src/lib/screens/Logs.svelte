@@ -1,17 +1,22 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as AppService from "../../../bindings/keyroute/appservice";
-  import type { UsageEvent, RoutingAttempt } from "../../../bindings/keyroute/internal/store/models";
+  import type { UsageEvent, RoutingAttempt, RequestLogPage } from "../../../bindings/keyroute/internal/store/models";
   import PageHeader from "../components/PageHeader.svelte";
   import {
     RefreshCw, ChevronRight, ChevronDown, ScrollText, TriangleAlert, ArrowRight,
-    CircleCheck, CircleX, Clock, Hash,
+    CircleCheck, CircleX, Clock, Hash, LoaderCircle,
   } from "lucide-svelte";
   import { formatDate, formatNumber, errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
+  const PAGE_SIZE = 50;
+
   let events = $state<UsageEvent[]>([]);
   let loading = $state(true);
+  let loadingMore = $state(false);
+  let nextCursor = $state(0);
+  let hasMore = $state(false);
   let expanded = $state<string>("");
   let attempts = $state<Record<string, RoutingAttempt[]>>({});
   let onlyProblems = $state(false);
@@ -19,11 +24,29 @@
   async function load() {
     loading = true;
     try {
-      events = (await AppService.ListUsageEvents(500)) ?? [];
+      const page: RequestLogPage = await AppService.ListRequestLogs(0, PAGE_SIZE);
+      events = page.items ?? [];
+      nextCursor = page.nextCursor ?? 0;
+      hasMore = page.hasMore ?? false;
     } catch (e) {
       toasts.error(errorMessage(e));
     } finally {
       loading = false;
+    }
+  }
+
+  async function loadMore() {
+    if (!hasMore || loadingMore || nextCursor <= 0) return;
+    loadingMore = true;
+    try {
+      const page: RequestLogPage = await AppService.ListRequestLogs(nextCursor, PAGE_SIZE);
+      events = [...events, ...(page.items ?? [])];
+      nextCursor = page.nextCursor ?? 0;
+      hasMore = page.hasMore ?? false;
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -48,7 +71,7 @@
   }
 </script>
 
-<PageHeader eyebrow="Insights" title="Request Logs" subtitle={`Showing ${events.length} of a rolling 500-request history — oldest entries are pruned automatically. Prompt bodies and API keys are never logged.`}>
+<PageHeader eyebrow="Insights" title="Request Logs" subtitle="Newest first. A rolling 500-request history is kept — older logs are deleted automatically, while lifetime analytics keep everything. Prompt bodies and API keys are never logged.">
   {#snippet actions()}
     <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3.5 py-2 text-[13px] font-medium text-ink2 transition hover:border-linestrong">
       <input type="checkbox" class="accent-accent" bind:checked={onlyProblems} /> Problems only
@@ -202,5 +225,17 @@
         {/if}
       </div>
     {/each}
+  </div>
+
+  <div class="mt-5 flex flex-col items-center gap-2">
+    {#if hasMore}
+      <button class="btn-secondary" onclick={loadMore} disabled={loadingMore}>
+        {#if loadingMore}<LoaderCircle size={15} class="animate-spin" />{:else}<ChevronDown size={15} />{/if}
+        {loadingMore ? "Loading…" : "Load older logs"}
+      </button>
+      <span class="text-[11px] text-muted">Showing {events.length} loaded entries</span>
+    {:else}
+      <span class="text-[11px] text-muted">End of history · {events.length} loaded</span>
+    {/if}
   </div>
 {/if}
