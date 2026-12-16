@@ -129,6 +129,14 @@ ALTER TABLE usage_events ADD COLUMN aborted INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE usage_events ADD COLUMN cache_savings REAL NOT NULL DEFAULT 0;
 `,
 	},
+	{
+		version: 4,
+		name:    "provider account and tag",
+		sql: `
+ALTER TABLE providers ADD COLUMN account TEXT NOT NULL DEFAULT '';
+ALTER TABLE providers ADD COLUMN tag TEXT NOT NULL DEFAULT '';
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.

@@ -27,8 +27,26 @@ type ProviderInput struct {
 	BaseURL  string `json:"baseUrl"`
 	APIKey   string `json:"apiKey"`
 	ClearKey bool   `json:"clearKey"`
+	Account  string `json:"account"`
+	Tag      string `json:"tag"`
 	Enabled  bool   `json:"enabled"`
 	Notes    string `json:"notes"`
+}
+
+// ModelOption is a discovered model with detected defaults, shown in the
+// model picker before the user chooses which ones to import.
+type ModelOption struct {
+	ID           string  `json:"id"`
+	DisplayName  string  `json:"displayName"`
+	Context      int     `json:"context"`
+	Output       int     `json:"output"`
+	Vision       bool    `json:"vision"`
+	Thinking     bool    `json:"thinking"`
+	Tools        bool    `json:"tools"`
+	InputPrice   float64 `json:"inputPrice"`
+	OutputPrice  float64 `json:"outputPrice"`
+	Source       string  `json:"source"`
+	AlreadyAdded bool    `json:"alreadyAdded"`
 }
 
 // Manager coordinates provider storage and secret handling.
@@ -108,6 +126,8 @@ func (m *Manager) Create(in ProviderInput) (store.Provider, error) {
 		Protocol: protocol,
 		BaseURL:  baseURL,
 		KeyRef:   keyRef,
+		Account:  strings.TrimSpace(in.Account),
+		Tag:      strings.TrimSpace(in.Tag),
 		Enabled:  in.Enabled,
 		Notes:    strings.TrimSpace(in.Notes),
 	}
@@ -160,6 +180,8 @@ func (m *Manager) Update(in ProviderInput) (store.Provider, error) {
 	existing.Protocol = protocol
 	existing.BaseURL = baseURL
 	existing.KeyRef = keyRef
+	existing.Account = strings.TrimSpace(in.Account)
+	existing.Tag = strings.TrimSpace(in.Tag)
 	existing.Enabled = in.Enabled
 	existing.Notes = strings.TrimSpace(in.Notes)
 	if err := m.store.UpdateProvider(&existing); err != nil {
@@ -257,28 +279,7 @@ func (m *Manager) SyncModels(ctx context.Context, id int64) ([]DiscoveredModel, 
 	}
 	added := 0
 	for _, dm := range models {
-		name := dm.DisplayName
-		if name == "" {
-			name = dm.ID
-		}
-		det := discovery.Detect(dm.ID, dm.Metadata)
-		_, created, err := m.store.UpsertModel(&store.Model{
-			ProviderID:       p.ID,
-			UpstreamModelID:  dm.ID,
-			DisplayName:      name,
-			Enabled:          true,
-			SupportsVision:   det.Vision,
-			SupportsThinking: det.Thinking,
-			SupportsTools:    det.Tools,
-			ContextLimit:     det.Context,
-			OutputLimit:      det.Output,
-			InputPrice:       det.InputPrice,
-			OutputPrice:      det.OutputPrice,
-			CacheReadPrice:   det.CacheRead,
-			CacheWritePrice:  det.CacheWrite,
-			Currency:         "USD",
-			MetadataSource:   det.Source,
-		})
+		_, created, err := m.insertDetectedModel(p.ID, dm, false)
 		if err != nil {
 			return models, added, err
 		}
@@ -287,6 +288,181 @@ func (m *Manager) SyncModels(ctx context.Context, id int64) ([]DiscoveredModel, 
 		}
 	}
 	return models, added, nil
+}
+
+func (m *Manager) insertDetectedModel(providerID int64, dm DiscoveredModel, enabled bool) (store.Model, bool, error) {
+	name := dm.DisplayName
+	if name == "" {
+		name = dm.ID
+	}
+	det := discovery.Detect(dm.ID, dm.Metadata)
+	return m.store.UpsertModel(&store.Model{
+		ProviderID:       providerID,
+		UpstreamModelID:  dm.ID,
+		DisplayName:      name,
+		Enabled:          enabled,
+		SupportsVision:   det.Vision,
+		SupportsThinking: det.Thinking,
+		SupportsTools:    det.Tools,
+		ContextLimit:     det.Context,
+		OutputLimit:      det.Output,
+		InputPrice:       det.InputPrice,
+		OutputPrice:      det.OutputPrice,
+		CacheReadPrice:   det.CacheRead,
+		CacheWritePrice:  det.CacheWrite,
+		Currency:         "USD",
+		MetadataSource:   det.Source,
+	})
+}
+
+// existingUpstreamIDs returns the upstream model IDs already stored for a provider.
+func (m *Manager) existingUpstreamIDs(providerID int64) map[string]bool {
+	out := map[string]bool{}
+	rows, err := m.store.ListModels(providerID)
+	if err != nil {
+		return out
+	}
+	for _, row := range rows {
+		out[row.UpstreamModelID] = true
+	}
+	return out
+}
+
+func toOptions(models []DiscoveredModel, existing map[string]bool) []ModelOption {
+	out := make([]ModelOption, 0, len(models))
+	for _, dm := range models {
+		det := discovery.Detect(dm.ID, dm.Metadata)
+		name := dm.DisplayName
+		if name == "" {
+			name = dm.ID
+		}
+		out = append(out, ModelOption{
+			ID:           dm.ID,
+			DisplayName:  name,
+			Context:      det.Context,
+			Output:       det.Output,
+			Vision:       det.Vision,
+			Thinking:     det.Thinking,
+			Tools:        det.Tools,
+			InputPrice:   det.InputPrice,
+			OutputPrice:  det.OutputPrice,
+			Source:       det.Source,
+			AlreadyAdded: existing[dm.ID],
+		})
+	}
+	return out
+}
+
+// PreviewModels fetches discoverable models for an unsaved provider form
+// without storing anything. Used by the setup wizard's model picker step.
+func (m *Manager) PreviewModels(ctx context.Context, in ProviderInput) ([]ModelOption, error) {
+	apiKey := strings.TrimSpace(in.APIKey)
+	if apiKey == "" && in.ID > 0 {
+		if p, err := m.store.GetProvider(in.ID); err == nil {
+			apiKey, _ = m.APIKey(p)
+		}
+	}
+	models, err := FetchModels(ctx, in.Protocol, in.BaseURL, apiKey)
+	if err != nil {
+		return nil, err
+	}
+	var existing map[string]bool
+	if in.ID > 0 {
+		existing = m.existingUpstreamIDs(in.ID)
+	}
+	return toOptions(models, existing), nil
+}
+
+// PreviewSavedModels lists discovered options for an existing provider.
+func (m *Manager) PreviewSavedModels(ctx context.Context, id int64) ([]ModelOption, error) {
+	p, err := m.store.GetProvider(id)
+	if err != nil {
+		return nil, err
+	}
+	apiKey, _ := m.APIKey(p)
+	models, err := FetchModels(ctx, p.Protocol, p.BaseURL, apiKey)
+	if err != nil {
+		return nil, err
+	}
+	return toOptions(models, m.existingUpstreamIDs(id)), nil
+}
+
+// ImportModels adds only the chosen discovered models to a provider. Models
+// are imported enabled=false unless explicitly requested; capability defaults
+// come from detection and remain editable on the Models screen.
+func (m *Manager) ImportModels(ctx context.Context, providerID int64, ids []string, autoEnable bool) (int, error) {
+	p, err := m.store.GetProvider(providerID)
+	if err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	apiKey, _ := m.APIKey(p)
+	models, fetchErr := FetchModels(ctx, p.Protocol, p.BaseURL, apiKey)
+	byID := map[string]DiscoveredModel{}
+	for _, dm := range models {
+		byID[dm.ID] = dm
+	}
+	added := 0
+	for _, id := range ids {
+		dm, ok := byID[id]
+		if !ok {
+			// Provider listing unavailable or model no longer listed: still
+			// allow importing by ID using heuristic/catalog detection.
+			dm = DiscoveredModel{ID: id}
+		}
+		if _, created, err := m.insertDetectedModel(p.ID, dm, autoEnable); err != nil {
+			return added, err
+		} else if created {
+			added++
+		}
+	}
+	if fetchErr != nil && added == 0 {
+		return 0, fetchErr
+	}
+	return added, nil
+}
+
+// ValidateResult reports the outcome of a lightweight model validation call.
+type ValidateResult struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+	LatencyMS int64 `json:"latencyMs"`
+}
+
+// ValidateModel sends a tiny chat completion to a saved provider/model to check
+// that the model ID is accepted by the upstream endpoint.
+func (m *Manager) ValidateModel(ctx context.Context, providerID int64, modelID string) ValidateResult {
+	start := time.Now()
+	p, err := m.store.GetProvider(providerID)
+	if err != nil {
+		return ValidateResult{Message: err.Error()}
+	}
+	apiKey, _ := m.APIKey(p)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	target := ChatTarget{
+		Protocol:   p.Protocol,
+		BaseURL:    p.BaseURL,
+		APIKey:     apiKey,
+		UpstreamID: modelID,
+	}
+	body := map[string]any{
+		"messages": []any{map[string]any{"role": "user", "content": "Reply with the single word: ok"}},
+		"max_tokens": 16,
+	}
+	result, err := DoChatNonStream(ctx, target, body)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return ValidateResult{Message: err.Error(), LatencyMS: latency}
+	}
+	text := ExtractResponseText(result.Body)
+	msg := "model replied"
+	if text != "" {
+		msg = "replied: " + truncate(text, 80)
+	}
+	return ValidateResult{OK: true, Message: msg, LatencyMS: latency}
 }
 
 // EndpointURL joins a provider base URL with an API path segment such as

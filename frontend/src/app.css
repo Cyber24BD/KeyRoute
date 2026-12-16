@@ -137,11 +137,11 @@
 
 @layer components {
   .card {
-    @apply rounded-2xl border border-line bg-surface;
+    @apply rounded-[10px] border border-line bg-surface;
     box-shadow: var(--shadow-card);
   }
   .card-flat {
-    @apply rounded-2xl border border-line bg-surface;
+    @apply rounded-[10px] border border-line bg-surface;
   }
   .eyebrow {
     @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-muted;
@@ -156,8 +156,8 @@
     @apply mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.12em] text-muted;
   }
   .input {
-    @apply w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm text-ink outline-none transition
-      placeholder:text-muted/70 focus:border-ink/60 focus:ring-4 focus:ring-ink/5
+    @apply w-full rounded-[8px] border border-line bg-surface px-3.5 py-2.5 text-sm text-ink outline-none transition
+      placeholder:text-muted/70 focus:border-ink/60 focus:ring-2 focus:ring-ink/10
       disabled:opacity-50;
   }
   select.input {
@@ -166,34 +166,35 @@
     background-position: right 0.75rem center;
   }
   .btn {
-    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3.5 text-[13px] font-medium transition
+    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-[7px] px-3.5 text-[13px] font-medium transition
       active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
   }
   .btn-sm {
-    @apply h-8 rounded-lg px-2.5 text-xs;
+    @apply h-8 rounded-[6px] px-2.5 text-xs;
   }
   .btn-primary {
-    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-ink px-4 text-[13px] font-medium text-bg transition
-      hover:opacity-85 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
+    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-[7px] border border-linestrong bg-surface px-4 text-[13px] font-medium text-ink transition
+      hover:border-ink/40 hover:bg-surface2 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
+    box-shadow: var(--shadow-card);
   }
   .btn-accent {
-    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-accent px-4 text-[13px] font-semibold text-accentink transition
-      hover:bg-accenthover active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
+    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-[7px] border border-accent/35 bg-accentsoft px-4 text-[13px] font-semibold text-ink transition
+      hover:border-accent/60 hover:bg-accent/15 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
   }
   .btn-secondary {
-    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-line bg-surface px-3.5 text-[13px] font-medium text-ink2 transition
+    @apply inline-flex h-9 select-none items-center justify-center gap-2 whitespace-nowrap rounded-[7px] border border-line bg-surface px-3.5 text-[13px] font-medium text-ink2 transition
       hover:border-linestrong hover:text-ink active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45;
   }
   .btn-ghost {
-    @apply inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-muted transition
+    @apply inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-xs font-medium text-muted transition
       hover:bg-surface2 hover:text-ink disabled:pointer-events-none disabled:opacity-40;
   }
   .btn-danger {
-    @apply inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-medium text-bad transition
+    @apply inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-xs font-medium text-bad transition
       hover:bg-badsoft disabled:pointer-events-none disabled:opacity-40;
   }
   .icon-btn {
-    @apply inline-flex h-9 w-9 items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:border-linestrong hover:text-ink active:scale-95 disabled:pointer-events-none disabled:opacity-40;
+    @apply inline-flex h-9 w-9 items-center justify-center rounded-[7px] border border-line bg-surface text-muted transition hover:border-linestrong hover:text-ink active:scale-95 disabled:pointer-events-none disabled:opacity-40;
   }
   .badge,
   .chip-ok,
@@ -236,7 +237,7 @@
     @apply fixed inset-0 z-40 flex items-center justify-center bg-ink/35 p-4 backdrop-blur-sm;
   }
   .modal-panel {
-    @apply w-full rounded-2xl border border-line bg-surface p-6;
+    @apply w-full rounded-[10px] border border-line bg-surface p-6;
     box-shadow: var(--shadow-pop);
   }
   .num {

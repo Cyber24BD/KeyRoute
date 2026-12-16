@@ -114,6 +114,49 @@ func (s *AppService) SyncProviderModels(id int64) (SyncResult, error) {
 	return SyncResult{Discovered: len(models), Added: added}, nil
 }
 
+// PreviewModels fetches the discoverable model catalog for an unsaved provider
+// form without saving anything. Used by the setup wizard's pick step.
+func (s *AppService) PreviewModels(input providers.ProviderInput) ([]providers.ModelOption, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45_000_000_000)
+	defer cancel()
+	options, err := s.runtime.Providers.PreviewModels(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if options == nil {
+		options = []providers.ModelOption{}
+	}
+	return options, nil
+}
+
+// PreviewProviderModels lists discoverable models for an already saved provider.
+func (s *AppService) PreviewProviderModels(id int64) ([]providers.ModelOption, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45_000_000_000)
+	defer cancel()
+	options, err := s.runtime.Providers.PreviewSavedModels(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if options == nil {
+		options = []providers.ModelOption{}
+	}
+	return options, nil
+}
+
+// ImportModels adds only the selected discovered models to a provider.
+func (s *AppService) ImportModels(providerId int64, ids []string, autoEnable bool) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60_000_000_000)
+	defer cancel()
+	return s.runtime.Providers.ImportModels(ctx, providerId, ids, autoEnable)
+}
+
+// ValidateModel sends a tiny completion request to a saved model.
+func (s *AppService) ValidateModel(providerId int64, modelId string) providers.ValidateResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 50_000_000_000)
+	defer cancel()
+	return s.runtime.Providers.ValidateModel(ctx, providerId, modelId)
+}
+
 func (s *AppService) AddCredit(providerID int64, amount float64, currency, note string) (store.Credit, error) {
 	c := store.Credit{ProviderID: providerID, Amount: amount, Currency: currency, Note: note}
 	if amount <= 0 {

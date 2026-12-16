@@ -47,7 +47,7 @@ func New(opts Options) *Server {
 	if opts.Host == "" {
 		opts.Host = "127.0.0.1"
 	}
-	if opts.Port <= 0 {
+	if opts.Port < 0 {
 		opts.Port = 11435
 	}
 	if opts.Logger == nil {

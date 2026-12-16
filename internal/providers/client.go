@@ -210,6 +210,22 @@ func doOpenAIChat(ctx context.Context, target ChatTarget, body map[string]any) (
 	return &ChatResult{Body: respBody, Usage: usage, HTTPStatus: resp.StatusCode}, nil
 }
 
+// ExtractResponseText returns the assistant text from an OpenAI chat
+// completion body, or an empty string if none is present.
+func ExtractResponseText(body []byte) string {
+	var probe struct {
+		Choices []struct {
+			Message struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(body, &probe); err != nil || len(probe.Choices) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(ContentToText(probe.Choices[0].Message.Content))
+}
+
 func looksLikeOpenAIChat(body []byte) bool {
 	var probe struct {
 		Choices []json.RawMessage `json:"choices"`

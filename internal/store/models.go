@@ -66,6 +66,8 @@ type Provider struct {
 	Protocol  string `json:"protocol"`
 	BaseURL   string `json:"baseUrl"`
 	KeyRef    string `json:"-"`
+	Account   string `json:"account"`
+	Tag       string `json:"tag"`
 	Enabled   bool   `json:"enabled"`
 	Notes     string `json:"notes"`
 	CreatedAt string `json:"createdAt"`
@@ -77,12 +79,12 @@ type Provider struct {
 	SpentEstimate float64 `json:"spentEstimate"`
 }
 
-const providerCols = `id, name, protocol, base_url, key_ref, enabled, notes, created_at, updated_at`
+const providerCols = `id, name, protocol, base_url, key_ref, account, tag, enabled, notes, created_at, updated_at`
 
 func scanProvider(sc interface{ Scan(...any) error }) (Provider, error) {
 	var p Provider
 	var enabled int
-	err := sc.Scan(&p.ID, &p.Name, &p.Protocol, &p.BaseURL, &p.KeyRef, &enabled, &p.Notes, &p.CreatedAt, &p.UpdatedAt)
+	err := sc.Scan(&p.ID, &p.Name, &p.Protocol, &p.BaseURL, &p.KeyRef, &p.Account, &p.Tag, &enabled, &p.Notes, &p.CreatedAt, &p.UpdatedAt)
 	p.Enabled = enabled != 0
 	p.HasKey = p.KeyRef != ""
 	return p, err
@@ -122,9 +124,9 @@ func (s *Store) CreateProvider(p *Provider) error {
 	}
 	ts := now()
 	p.CreatedAt, p.UpdatedAt = ts, ts
-	res, err := s.db.Exec(`INSERT INTO providers(name, protocol, base_url, key_ref, enabled, notes, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.Protocol, p.BaseURL, p.KeyRef, boolInt(p.Enabled), p.Notes, ts, ts)
+	res, err := s.db.Exec(`INSERT INTO providers(name, protocol, base_url, key_ref, account, tag, enabled, notes, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.Protocol, p.BaseURL, p.KeyRef, p.Account, p.Tag, boolInt(p.Enabled), p.Notes, ts, ts)
 	if err != nil {
 		return err
 	}
@@ -135,8 +137,8 @@ func (s *Store) CreateProvider(p *Provider) error {
 // UpdateProvider updates mutable provider fields.
 func (s *Store) UpdateProvider(p *Provider) error {
 	p.UpdatedAt = now()
-	_, err := s.db.Exec(`UPDATE providers SET name=?, protocol=?, base_url=?, key_ref=?, enabled=?, notes=?, updated_at=? WHERE id=?`,
-		p.Name, p.Protocol, p.BaseURL, p.KeyRef, boolInt(p.Enabled), p.Notes, p.UpdatedAt, p.ID)
+	_, err := s.db.Exec(`UPDATE providers SET name=?, protocol=?, base_url=?, key_ref=?, account=?, tag=?, enabled=?, notes=?, updated_at=? WHERE id=?`,
+		p.Name, p.Protocol, p.BaseURL, p.KeyRef, p.Account, p.Tag, boolInt(p.Enabled), p.Notes, p.UpdatedAt, p.ID)
 	return err
 }
 
