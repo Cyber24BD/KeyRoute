@@ -348,4 +348,4 @@ See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the current milestone status.
 
 ## License
 
-[MIT](LICENSE) © Muaza it
+[MIT](LICENSE) © Abid Shariar Sakib
