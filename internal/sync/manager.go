@@ -18,13 +18,13 @@ import (
 )
 
 const (
-	setURL       = "sync_url"
-	setAnonKey   = "sync_anon_key"
-	setEmail     = "sync_email"
-	setUserID    = "sync_user_id"
-	setSalt      = "sync_workspace_salt"
-	setConnected = "sync_connected"
-	setDeviceID  = "sync_device_id"
+	setURL        = "sync_url"
+	setAnonKey    = "sync_anon_key"
+	setEmail      = "sync_email"
+	setUserID     = "sync_user_id"
+	setSalt       = "sync_workspace_salt"
+	setConnected  = "sync_connected"
+	setDeviceID   = "sync_device_id"
 	setDeviceName = "sync_device_name"
 
 	setSessionID   = "sync_active_session_id"
@@ -51,9 +51,9 @@ type Manager struct {
 	st      *store.Store
 	secrets *secrets.Manager
 
-	mu      sync.RWMutex
-	client  *apiClient
-	key     []byte
+	mu         sync.RWMutex
+	client     *apiClient
+	key        []byte
 	deviceID   string
 	deviceName string
 	email      string
@@ -442,6 +442,8 @@ func (m *Manager) fetchWorkspace(client *apiClient, userID string) (workspaceRow
 
 // Disconnect stops syncing and clears saved Supabase credentials from this PC.
 func (m *Manager) Disconnect() error {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
 	m.connectMu.Lock()
 	defer m.connectMu.Unlock()
 	if _, err := m.leaveSession(false); err != nil {
@@ -469,6 +471,56 @@ func (m *Manager) Disconnect() error {
 	m.applyStoreContextLocked()
 	m.mu.Unlock()
 	return nil
+}
+
+// TriggerSync asks the background loop to run a sync cycle soon. It is a
+// no-op when sync is not connected.
+func (m *Manager) TriggerSync() {
+	if m.Configured() {
+		m.requestSync()
+	}
+}
+
+// WipeCloudRecords marks every remote record for this account as deleted.
+// Remote clients remove them on their next pull. RLS scopes the update to the
+// signed-in user.
+func (m *Manager) WipeCloudRecords() error {
+	if !m.Configured() {
+		return errors.New("Supabase sync is not connected")
+	}
+	m.mu.RLock()
+	client := m.client
+	userID := m.userID
+	m.mu.RUnlock()
+	if client == nil || userID == "" {
+		return errors.New("Supabase sync is not connected")
+	}
+	q := url.Values{}
+	q.Set("user_id", "eq."+userID)
+	q.Set("deleted", "eq.false")
+	body := map[string]any{
+		"deleted":    true,
+		"payload":    map[string]any{},
+		"updated_at": nowStored(),
+	}
+	_, err := client.rest("PATCH", "/rest/v1/keyroute_records", q, body, "return=minimal")
+	return err
+}
+
+// Reload re-reads sync state from the store after an external reset.
+func (m *Manager) Reload() {
+	m.mu.Lock()
+	m.client = nil
+	m.key = nil
+	m.url = ""
+	m.email = ""
+	m.userID = ""
+	m.lastSyncAt = ""
+	m.lastAttemptAt = ""
+	m.lastError = ""
+	m.mu.Unlock()
+	m.initDevice()
+	m.loadState()
 }
 
 // ---------------------------------------------------------------------------

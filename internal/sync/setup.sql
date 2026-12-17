@@ -114,6 +114,14 @@ drop policy if exists keyroute_records_own on public.keyroute_records;
 create policy keyroute_records_own on public.keyroute_records
   for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- Explicit Data API grants (RLS still restricts every row to auth.uid()).
+grant select, insert, update, delete on public.keyroute_workspaces to authenticated;
+grant select, insert, update, delete on public.keyroute_devices to authenticated;
+grant select, insert, update, delete on public.keyroute_sessions to authenticated;
+grant select, insert, update, delete on public.keyroute_session_members to authenticated;
+grant select, insert, update, delete on public.keyroute_records to authenticated;
+grant usage, select on sequence public.keyroute_records_seq_seq to authenticated;
+
 -- ---------------------------------------------------------------------------
 -- RPC: conditional last-write-wins push (idempotent, never double counts)
 -- ---------------------------------------------------------------------------

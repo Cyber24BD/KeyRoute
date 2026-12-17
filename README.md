@@ -27,6 +27,7 @@ KeyRoute is a **local-first desktop app** that keeps your provider API keys, mod
 - [Quick start](#quick-start)
 - [Using KeyRoute](#using-keyroute)
 - [Cloud sync (Supabase)](#cloud-sync-supabase)
+- [Cleaning & reset](#cleaning--reset)
 - [OpenCode integration](#opencode-integration)
 - [Local API reference](#local-api-reference)
 - [Privacy & your data](#privacy--your-data)
@@ -63,6 +64,7 @@ KeyRoute sits between your agents and your providers:
 | **Request logs** | Every request with its routing attempts, selected model, status, timing and failure reason. |
 | **Encrypted backup & restore** | Export selected data — including provider and local API keys — to a password-protected `.krbak` file (Argon2id + AES-256-GCM). Import decrypts, shows a full dry-run preview with duplicate detection, then applies atomically without overwriting existing data or settings. |
 | **Cloud sync (optional)** | Sync providers, API keys, models, projects, credits, notifications, settings and token usage across your PCs through your own Supabase project. Client-side passphrase encryption, RLS isolation, named sync sessions with a PC limit and per-PC token breakdown. |
+| **Cleaning & reset** | Delete selected data sections, reset settings, delete all data or factory-reset a PC. Live record counts, dependency handling, keychain cleanup, typed confirmation, and sync-aware deletes that remove the same records on your other PCs. |
 | **Privacy** | Everything runs locally. No accounts, no cloud backend, no telemetry. |
 
 ---
@@ -193,6 +195,7 @@ go test ./internal/... ./cmd/...
 6. **Point your agent at KeyRoute** — base URL `http://127.0.0.1:11435/v1`, model `auto` (or an explicit model ID), API key = your local KeyRoute key.
 7. **Back up or restore** — Settings → *Backup & restore* exports your setup to an encrypted `.krbak` file and restores from one with a dry-run preview.
 8. **Sync across PCs (optional)** — Settings → *Supabase cloud sync* connects your own Supabase project; see [Cloud sync](#cloud-sync-supabase).
+9. **Clean up or reset** — Settings → *Cleaning & reset* deletes selected sections, resets preferences, wipes all data or factory-resets this PC; see [Cleaning & reset](#cleaning--reset).
 
 ### Backup & restore
 
@@ -234,7 +237,7 @@ Settings → *Supabase cloud sync*: enter the project URL, anon key, account ema
 
 Every record and config item carries a stable sync UUID, and references between records (for example a model's provider) are remapped to the local numeric IDs on each PC using those UUIDs. Deletes are soft tombstones that propagate; conflicting edits are resolved by last write (`updated_at` wins, tombstones win ties).
 
-Device-specific values are never synced: local port, theme/auto-mode settings, sync credentials and the sync metadata tables.
+Device-specific values are never synced: the local port, sync credentials and the sync metadata/device identity.
 
 ### Sessions and per-PC token totals
 
@@ -258,6 +261,19 @@ While a session is active, each request is stamped with a globally unique event 
 - The anon key is safe to keep in the client (it is a public key); RLS is the access boundary.
 - API keys are encrypted on the PC with the sync passphrase before upload. The passphrase itself is never sent to Supabase.
 - The Supabase SQL is also available at `internal/sync/setup.sql` in the repository.
+
+---
+
+## Cleaning & reset
+
+Settings → *Cleaning & reset* shows the current record count and database size, then lets you remove data with explicit confirmation:
+
+- **Delete selected sections** — choose any combination of providers, models, provider credits, local API keys, OpenCode projects, notifications, usage history, request logs, routing attempts and synced settings. Selecting providers automatically includes their models and credits. Removing local API keys detaches projects from them instead of deleting the projects.
+- **Reset settings** — deletes synced preferences (theme, auto mode and other synced settings) so they return to defaults. Providers, keys, models, projects, history, sync login and the local port are kept.
+- **Delete all data** — removes every section above and resets synced settings, while keeping the cloud sync connection. If sync is connected, every record in your Supabase account is marked deleted and local tombstones are queued, so your other PCs clear the same data on their next sync.
+- **Factory reset** — disconnects cloud sync and wipes all local data, API keys from the OS keychain, sync credentials and sync state, leaving this PC like a fresh install. Records already stored in Supabase are **not** deleted by a factory reset; use *Delete all data* while connected to erase cloud data too.
+
+Deletions require typing `DELETE` (or `RESET` for a factory reset) into the confirmation dialog. They are permanent — export an encrypted backup first if you might need the data. Large cleanups run `VACUUM` afterwards to reclaim disk space, and API key secrets referenced by deleted rows are removed from the OS keychain (or fallback secrets file). Local port changes are applied after restarting KeyRoute.
 
 ---
 
@@ -365,6 +381,7 @@ Inside the data directory:
 - If the keychain is unavailable, KeyRoute falls back to `secrets.fallback` in the data directory. The UI warns you when the fallback is in use.
 - Keys are masked in the UI and never written to logs.
 - When cloud sync is enabled, the sync account tokens and the sync passphrase are stored in the same OS keychain (or fallback secrets file); provider and local API keys uploaded to Supabase are encrypted client-side first.
+- Cleaning a section removes the keychain entries for the provider and local API keys it deletes. A factory reset also removes the saved sync tokens and passphrase. There is no password recovery — a lost backup passphrase cannot be restored.
 
 ### Encrypted backups
 

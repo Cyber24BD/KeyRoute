@@ -217,11 +217,47 @@ func (m *Manager) applyRemoteRecord(tx *sql.Tx, rec remoteRecord, key []byte, de
 	}
 	if isAppendOnlyCollection(rec.Collection) {
 		if rec.Deleted {
-			return false, nil
+			return applyRemoteAppendDelete(tx, rec.Collection, rec.RecordID, ts)
 		}
 		return m.applyRemoteAppend(tx, rec.Collection, rec.RecordID, rec.Payload, ts, rec.OriginDevice, deviceID)
 	}
 	return false, nil
+}
+
+func appendCollectionTable(collection string) string {
+	switch collection {
+	case cUsageEvent:
+		return "usage_events"
+	case cRequestLog:
+		return "request_logs"
+	case cRoutingAttempt:
+		return "routing_attempts"
+	}
+	return ""
+}
+
+// applyRemoteAppendDelete removes a locally stored history row when another
+// PC cleaned it up. Append-only rows have no local edits, so the newest
+// tombstone wins.
+func applyRemoteAppendDelete(tx *sql.Tx, collection, recordID, ts string) (bool, error) {
+	table := appendCollectionTable(collection)
+	if table == "" {
+		return false, nil
+	}
+	if tombTS, hasTomb, err := lookupTombstone(tx, collection, recordID); err != nil {
+		return false, err
+	} else if hasTomb && remoteNewer(tombTS, ts) {
+		return false, nil
+	}
+	res, err := tx.Exec(fmt.Sprintf(`DELETE FROM %s WHERE sync_id = ?`, table), recordID)
+	if err != nil {
+		return false, err
+	}
+	affected, _ := res.RowsAffected()
+	if err := putTombstone(tx, collection, recordID, ts, true); err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 type localRef struct {
@@ -715,6 +751,11 @@ func syncIDExists(tx *sql.Tx, table, recordID string) (bool, error) {
 }
 
 func (m *Manager) applyRemoteAppend(tx *sql.Tx, collection, recordID string, raw json.RawMessage, ts, originDevice, deviceID string) (bool, error) {
+	if tombTS, hasTomb, err := lookupTombstone(tx, collection, recordID); err != nil {
+		return false, err
+	} else if hasTomb && !remoteNewer(ts, tombTS) {
+		return false, nil
+	}
 	switch collection {
 	case cUsageEvent:
 		var p UsagePayload
@@ -1116,9 +1157,6 @@ func (m *Manager) collectLocalConfig(key []byte, deviceID string) ([]pushRecord,
 		if err := rows.Scan(&coll, &id, &ts); err != nil {
 			rows.Close()
 			return nil, err
-		}
-		if !isConfigCollection(coll) {
-			continue
 		}
 		out = append(out, pushRecord{Collection: coll, RecordID: id, Payload: map[string]any{}, UpdatedAt: effectiveTS(ts, ""), Deleted: true, OriginDevice: deviceID})
 	}

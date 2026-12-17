@@ -118,6 +118,35 @@ func (f *fakeSupabase) handler() http.Handler {
 	mux.HandleFunc("/rest/v1/keyroute_records", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if r.Method == http.MethodPatch {
+			var body struct {
+				Deleted   bool            `json:"deleted"`
+				Payload   json.RawMessage `json:"payload"`
+				UpdatedAt string          `json:"updated_at"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			maxSeq := int64(0)
+			for _, rec := range f.records {
+				if rec.Seq > maxSeq {
+					maxSeq = rec.Seq
+				}
+			}
+			for _, rec := range f.records {
+				if rec.Deleted {
+					continue
+				}
+				maxSeq++
+				rec.Deleted = body.Deleted
+				rec.Payload = append(json.RawMessage(nil), body.Payload...)
+				rec.UpdatedAt = normalizeTime(body.UpdatedAt)
+				rec.Seq = maxSeq
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		cursor := int64(0)
 		if raw := r.URL.Query().Get("seq"); strings.HasPrefix(raw, "gt.") {
 			cursor, _ = parseInt64(strings.TrimPrefix(raw, "gt."))
@@ -412,6 +441,83 @@ func TestEndToEndSyncMergeIdempotencyAndDeletes(t *testing.T) {
 	}
 	if totals, _ := b.st.Totals(); totals.TotalTokens != 150 {
 		t.Fatalf("usage totals changed after model delete: %+v", totals)
+	}
+}
+
+func TestCleanupTombstonesPropagateToOtherPCs(t *testing.T) {
+	fake := newFakeSupabase()
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+
+	a := newTestManager(t, srv.URL, true)
+	if err := a.SetDeviceName("PC-A"); err != nil {
+		t.Fatal(err)
+	}
+	provider := &store.Provider{Name: "OpenAI", Protocol: "openai", BaseURL: "https://api.example/v1", Enabled: true}
+	if err := a.st.CreateProvider(provider); err != nil {
+		t.Fatal(err)
+	}
+	ev := &store.UsageEvent{RequestID: "clean-req-1", ProviderID: provider.ID, RequestedModel: "auto", Status: "success", TotalTokens: 70, PromptTokens: 70}
+	if err := a.st.InsertUsageEvent(ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.st.InsertRoutingAttempt(&store.RoutingAttempt{RequestID: "clean-req-1", AttemptIndex: 1, ProviderID: provider.ID, Status: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SyncNow(); err != nil {
+		t.Fatal(err)
+	}
+
+	b := newTestManager(t, srv.URL, true)
+	if err := b.SetDeviceName("PC-B"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SyncNow(); err != nil {
+		t.Fatal(err)
+	}
+	if totals, _ := b.st.Totals(); totals.TotalTokens != 70 {
+		t.Fatalf("B totals before cleanup = %+v", totals)
+	}
+
+	// PC-A cleans usage history: the tombstones must remove usage, logs and
+	// attempts on PC-B too (append-only history has no local edits).
+	if _, err := a.st.Cleanup(store.CleanupSelection{Usage: true, Logs: true, Attempts: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SyncNow(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SyncNow(); err != nil {
+		t.Fatal(err)
+	}
+	if totals, _ := b.st.Totals(); totals.Requests != 0 || totals.TotalTokens != 0 {
+		t.Fatalf("B totals after remote cleanup = %+v", totals)
+	}
+	if page, _ := b.st.ListRequestLogs(0, 10); len(page.Items) != 0 {
+		t.Fatalf("B logs after remote cleanup = %+v", page.Items)
+	}
+	if attempts, _ := b.st.ListRoutingAttempts("clean-req-1"); len(attempts) != 0 {
+		t.Fatalf("B attempts after remote cleanup = %+v", attempts)
+	}
+	for _, coll := range []string{cUsageEvent, cRequestLog, cRoutingAttempt} {
+		if got := fake.count(coll); got != 0 {
+			t.Fatalf("remote %s count after cleanup = %d, want 0", coll, got)
+		}
+	}
+
+	// Cloud-wide wipe marks all remaining records deleted; PC-B clears its
+	// provider on the next pull.
+	if err := a.WipeCloudRecords(); err != nil {
+		t.Fatalf("wipe cloud: %v", err)
+	}
+	if _, err := b.SyncNow(); err != nil {
+		t.Fatalf("B sync after wipe: %v", err)
+	}
+	if provs, _ := b.st.ListProviders(); len(provs) != 0 {
+		t.Fatalf("B providers after cloud wipe = %+v", provs)
+	}
+	if got := fake.count(cProvider); got != 0 {
+		t.Fatalf("remote provider count after wipe = %d, want 0", got)
 	}
 }
 

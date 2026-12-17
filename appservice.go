@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 
 	"keyroute/internal/app"
@@ -23,19 +24,19 @@ func NewAppService(rt *app.Runtime) *AppService {
 
 // Status is the dashboard payload.
 type Status struct {
-	AppName       string         `json:"appName"`
-	Version       string         `json:"version"`
-	BaseURL       string         `json:"baseUrl"`
-	OpenAIBaseURL string         `json:"openaiBaseUrl"`
-	Host          string         `json:"host"`
-	Port          int            `json:"port"`
-	DataDir       string         `json:"dataDir"`
-	Database      string         `json:"database"`
-	SchemaVersion int            `json:"schemaVersion"`
-	UsingFallback bool           `json:"usingFallbackSecrets"`
-	Settings      store.Settings `json:"settings"`
-	Totals        store.Totals   `json:"totals"`
-	AutoCandidates int           `json:"autoCandidates"`
+	AppName        string         `json:"appName"`
+	Version        string         `json:"version"`
+	BaseURL        string         `json:"baseUrl"`
+	OpenAIBaseURL  string         `json:"openaiBaseUrl"`
+	Host           string         `json:"host"`
+	Port           int            `json:"port"`
+	DataDir        string         `json:"dataDir"`
+	Database       string         `json:"database"`
+	SchemaVersion  int            `json:"schemaVersion"`
+	UsingFallback  bool           `json:"usingFallbackSecrets"`
+	Settings       store.Settings `json:"settings"`
+	Totals         store.Totals   `json:"totals"`
+	AutoCandidates int            `json:"autoCandidates"`
 }
 
 func (s *AppService) GetStatus() (Status, error) {
@@ -43,18 +44,18 @@ func (s *AppService) GetStatus() (Status, error) {
 	schema, _ := st.Store.SchemaVersion()
 	models, _ := st.Store.EnabledRoutingModels()
 	return Status{
-		AppName:       "KeyRoute",
-		Version:       app.Version,
-		BaseURL:       st.Server.BaseURL(),
-		OpenAIBaseURL: st.Server.BaseURL() + "/v1",
-		Host:          st.Server.Host(),
-		Port:          st.Server.Port(),
-		DataDir:       st.Paths.DataDir,
-		Database:      st.Paths.Database,
-		SchemaVersion: schema,
-		UsingFallback: st.Secrets.UsingFallback(),
-		Settings:      st.Store.Settings(),
-		Totals:        mustTotals(st.Store),
+		AppName:        "KeyRoute",
+		Version:        app.Version,
+		BaseURL:        st.Server.BaseURL(),
+		OpenAIBaseURL:  st.Server.BaseURL() + "/v1",
+		Host:           st.Server.Host(),
+		Port:           st.Server.Port(),
+		DataDir:        st.Paths.DataDir,
+		Database:       st.Paths.Database,
+		SchemaVersion:  schema,
+		UsingFallback:  st.Secrets.UsingFallback(),
+		Settings:       st.Store.Settings(),
+		Totals:         mustTotals(st.Store),
 		AutoCandidates: len(models),
 	}, nil
 }
@@ -278,11 +279,11 @@ func (s *AppService) ReEnableModel(id int64) error {
 
 // UsageSummary aggregates analytics for the Usage and Value screens.
 type UsageSummary struct {
-	Totals      store.Totals          `json:"totals"`
-	ByProvider  []store.ProviderUsage `json:"byProvider"`
-	ByModel     []store.ModelUsage    `json:"byModel"`
-	ByDay       []store.DailyUsage    `json:"byDay"`
-	Recent      []store.UsageEvent    `json:"recent"`
+	Totals     store.Totals          `json:"totals"`
+	ByProvider []store.ProviderUsage `json:"byProvider"`
+	ByModel    []store.ModelUsage    `json:"byModel"`
+	ByDay      []store.DailyUsage    `json:"byDay"`
+	Recent     []store.UsageEvent    `json:"recent"`
 }
 
 func (s *AppService) GetUsageSummary() (UsageSummary, error) {
@@ -513,4 +514,105 @@ func (s *AppService) SetSyncDeviceName(name string) (syncpkg.SyncStatus, error) 
 // Supabase SQL editor during one-time setup.
 func (s *AppService) GetSyncSetupSQL() string {
 	return syncpkg.SetupSQL
+}
+
+// ---------------------------------------------------------------------------
+// Cleaning & reset
+// ---------------------------------------------------------------------------
+
+// CleanupPreview describes how much local data exists in each section.
+type CleanupPreview struct {
+	Counts         store.CleanupCounts `json:"counts"`
+	DatabaseBytes  int64               `json:"databaseBytes"`
+	SyncConfigured bool                `json:"syncConfigured"`
+}
+
+// GetCleanupPreview returns section counts and database size for the Cleaning
+// panel.
+func (s *AppService) GetCleanupPreview() (CleanupPreview, error) {
+	counts, err := s.runtime.Store.CleanupCounts()
+	if err != nil {
+		return CleanupPreview{}, err
+	}
+	var size int64
+	if fi, statErr := os.Stat(s.runtime.Paths.Database); statErr == nil {
+		size = fi.Size()
+	}
+	return CleanupPreview{
+		Counts:         counts,
+		DatabaseBytes:  size,
+		SyncConfigured: s.runtime.Sync != nil && s.runtime.Sync.Configured(),
+	}, nil
+}
+
+func (s *AppService) removeSecretRefs(refs []string) {
+	for _, ref := range refs {
+		_ = s.runtime.Secrets.Delete(ref)
+	}
+}
+
+// CleanupData deletes the selected sections. API keys stored in the OS keychain
+// are removed too, and connected sync accounts queue the deletions for other
+// PCs.
+func (s *AppService) CleanupData(selection store.CleanupSelection) (store.CleanupResult, error) {
+	res, err := s.runtime.Store.Cleanup(selection)
+	if err != nil {
+		return res, err
+	}
+	s.removeSecretRefs(res.SecretRefs)
+	_ = s.runtime.Store.Compact()
+	if s.runtime.Sync != nil {
+		s.runtime.Sync.TriggerSync()
+	}
+	return res, nil
+}
+
+// DeleteAllData removes every cleanable section and resets non-sync settings.
+// When cloud sync is connected, remote records are tombstoned so other PCs
+// clear them on their next sync.
+func (s *AppService) DeleteAllData() (store.CleanupResult, error) {
+	res, err := s.runtime.Store.Cleanup(store.AllCleanupSections())
+	if err != nil {
+		return res, err
+	}
+	s.removeSecretRefs(res.SecretRefs)
+	if s.runtime.Sync != nil && s.runtime.Sync.Configured() {
+		// Wipe the cloud copy after the local transaction commits. If this
+		// fails, local tombstones still propagate on the next sync and the
+		// returned warning tells the user to retry.
+		if err := s.runtime.Sync.WipeCloudRecords(); err != nil {
+			res.Warnings = append(res.Warnings, "Cloud sync records could not be wiped immediately ("+err.Error()+"). Local deletions were still recorded and will be pushed on the next sync.")
+		}
+	}
+	_ = s.runtime.Store.Compact()
+	if s.runtime.Sync != nil {
+		s.runtime.Sync.TriggerSync()
+	}
+	return res, nil
+}
+
+// ResetSettings deletes synced preference settings (theme, auto mode, etc.) so
+// KeyRoute returns to its defaults. Sync credentials, the local port and app
+// data stay intact.
+func (s *AppService) ResetSettings() (store.CleanupResult, error) {
+	return s.CleanupData(store.CleanupSelection{Settings: true})
+}
+
+// FactoryReset disconnects cloud sync and wipes all local data, secrets and
+// sync state, leaving this PC like a fresh install. Cloud records are not
+// deleted by a factory reset; use DeleteAllData for that.
+func (s *AppService) FactoryReset() (store.CleanupResult, error) {
+	if s.runtime.Sync != nil {
+		_ = s.runtime.Sync.Disconnect()
+	}
+	res, err := s.runtime.Store.FactoryReset()
+	if err != nil {
+		return res, err
+	}
+	s.removeSecretRefs(res.SecretRefs)
+	_ = s.runtime.Store.Compact()
+	if s.runtime.Sync != nil {
+		s.runtime.Sync.Reload()
+	}
+	return res, nil
 }
