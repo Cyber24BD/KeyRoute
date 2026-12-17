@@ -9,6 +9,7 @@ import (
 	"keyroute/internal/app"
 	"keyroute/internal/providers"
 	"keyroute/internal/store"
+	syncpkg "keyroute/internal/sync"
 )
 
 // AppService exposes KeyRoute's backend operations to the Wails frontend.
@@ -449,4 +450,67 @@ func (s *AppService) GetSetting(key string) (string, error) {
 		return "", fmt.Errorf("setting %q not set", key)
 	}
 	return v, nil
+}
+
+// ---------------------------------------------------------------------------
+// Supabase cloud sync
+// ---------------------------------------------------------------------------
+
+// GetSyncStatus returns connection, session and per-PC usage state.
+func (s *AppService) GetSyncStatus() syncpkg.SyncStatus {
+	return s.runtime.Sync.Status()
+}
+
+// ConnectSync signs in to Supabase and enables encrypted auto-sync.
+func (s *AppService) ConnectSync(input syncpkg.ConnectInput) (syncpkg.SyncStatus, error) {
+	return s.runtime.Sync.Connect(input)
+}
+
+// DisconnectSync stops sync and removes saved cloud credentials from this PC.
+func (s *AppService) DisconnectSync() error {
+	return s.runtime.Sync.Disconnect()
+}
+
+// SyncNow runs a manual pull-merge-push cycle.
+func (s *AppService) SyncNow() (syncpkg.SyncResult, error) {
+	return s.runtime.Sync.SyncNow()
+}
+
+// CreateSyncSession creates a named session room with a PC capacity limit.
+func (s *AppService) CreateSyncSession(name string, maxDevices int) (syncpkg.SessionInfo, error) {
+	return s.runtime.Sync.CreateSession(name, maxDevices)
+}
+
+// JoinSyncSession joins an existing session room by code.
+func (s *AppService) JoinSyncSession(code string) (syncpkg.SessionInfo, error) {
+	return s.runtime.Sync.JoinSession(code)
+}
+
+// LeaveSyncSession releases this PC's slot in the active session.
+func (s *AppService) LeaveSyncSession() error {
+	return s.runtime.Sync.LeaveSession()
+}
+
+// CloseSyncSession closes the active session for all member PCs.
+func (s *AppService) CloseSyncSession() error {
+	return s.runtime.Sync.CloseSession()
+}
+
+// GetSyncSessionMembers lists PCs that joined the active session.
+func (s *AppService) GetSyncSessionMembers() ([]syncpkg.SessionMember, error) {
+	return s.runtime.Sync.SessionMembers()
+}
+
+// SetSyncDeviceName renames this PC in sync attribution and session lists.
+func (s *AppService) SetSyncDeviceName(name string) (syncpkg.SyncStatus, error) {
+	if err := s.runtime.Sync.SetDeviceName(name); err != nil {
+		return syncpkg.SyncStatus{}, err
+	}
+	return s.runtime.Sync.Status(), nil
+}
+
+// GetSyncSetupSQL returns the Supabase schema/policies SQL to paste into the
+// Supabase SQL editor during one-time setup.
+func (s *AppService) GetSyncSetupSQL() string {
+	return syncpkg.SetupSQL
 }

@@ -4,6 +4,7 @@
   import type { Status } from "../../../bindings/keyroute/models";
   import PageHeader from "../components/PageHeader.svelte";
   import BackupRestore from "../components/BackupRestore.svelte";
+  import SyncPanel from "../components/SyncPanel.svelte";
   import {
     Server, Save, Database, ShieldCheck, ShieldAlert, FolderOpen, Route, Zap, Info, Clock,
   } from "lucide-svelte";
@@ -117,6 +118,8 @@
         </div>
       </section>
     </div>
+
+    <SyncPanel />
 
     <BackupRestore />
 

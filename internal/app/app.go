@@ -10,6 +10,7 @@ import (
 	"keyroute/internal/secrets"
 	"keyroute/internal/server"
 	"keyroute/internal/store"
+	syncpkg "keyroute/internal/sync"
 )
 
 // Version is the application version shown in the UI and logs.
@@ -35,6 +36,7 @@ type Runtime struct {
 	Backup    *backup.Manager
 	Network   *network.Monitor
 	Server    *server.Server
+	Sync      *syncpkg.Manager
 }
 
 // Start resolves paths, opens the database, runs migrations, and prepares the
@@ -65,6 +67,8 @@ func Start(cfg Config) (*Runtime, error) {
 	secretMgr := secrets.NewManager(paths.Fallback)
 	providerMgr := providers.NewManager(st, secretMgr)
 	backupMgr := backup.NewManager(st, secretMgr, Version)
+	syncMgr := syncpkg.NewManager(st, secretMgr)
+	syncMgr.Start()
 
 	// Background connectivity monitor: probes every 5 seconds so requests that
 	// fail with network errors can wait for connectivity to return.
@@ -89,6 +93,7 @@ func Start(cfg Config) (*Runtime, error) {
 		Backup:    backupMgr,
 		Network:   monitor,
 		Server:    srv,
+		Sync:      syncMgr,
 	}, nil
 }
 
@@ -98,6 +103,9 @@ func (r *Runtime) Close() error {
 		return nil
 	}
 	var err error
+	if r.Sync != nil {
+		r.Sync.Shutdown()
+	}
 	if r.Network != nil {
 		r.Network.Stop()
 	}

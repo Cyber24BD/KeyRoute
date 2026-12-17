@@ -270,6 +270,173 @@ WHERE supports_tools = 0
 	AND LOWER(upstream_model_id) NOT LIKE '%audio%';
 `,
 	},
+	{
+		version: 10,
+		name:    "supabase sync identity, tombstones, journal and usage attribution",
+		sql: `
+ALTER TABLE providers ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE models ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE provider_credits ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE provider_credits ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE api_keys ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE api_keys ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE notifications ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE notifications ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE settings ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE usage_events ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN device_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN device_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN synced_at TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE request_logs ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE request_logs ADD COLUMN device_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE request_logs ADD COLUMN device_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE request_logs ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE request_logs ADD COLUMN synced_at TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE routing_attempts ADD COLUMN sync_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE routing_attempts ADD COLUMN device_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE routing_attempts ADD COLUMN device_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE routing_attempts ADD COLUMN session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE routing_attempts ADD COLUMN synced_at TEXT NOT NULL DEFAULT '';
+
+UPDATE settings SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE updated_at = '';
+UPDATE providers SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+UPDATE models SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+UPDATE provider_credits SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+UPDATE api_keys SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+UPDATE projects SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+UPDATE notifications SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+
+UPDATE provider_credits SET updated_at = COALESCE(NULLIF(created_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) WHERE updated_at = '';
+UPDATE api_keys SET updated_at = COALESCE(NULLIF(created_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) WHERE updated_at = '';
+UPDATE notifications SET updated_at = COALESCE(NULLIF(created_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) WHERE updated_at = '';
+
+UPDATE usage_events SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+UPDATE request_logs SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+UPDATE routing_attempts SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE sync_id = '';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_providers_sync_id ON providers(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_models_sync_id ON models(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_credits_sync_id ON provider_credits(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_sync_id ON api_keys(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_sync_id ON projects(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_sync_id ON notifications(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_sync_id ON usage_events(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_request_logs_sync_id ON request_logs(sync_id) WHERE sync_id <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_sync_id ON routing_attempts(sync_id) WHERE sync_id <> '';
+CREATE INDEX IF NOT EXISTS idx_usage_pending_sync ON usage_events(synced_at);
+CREATE INDEX IF NOT EXISTS idx_request_logs_pending_sync ON request_logs(synced_at);
+CREATE INDEX IF NOT EXISTS idx_attempts_pending_sync ON routing_attempts(synced_at);
+
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+	collection TEXT NOT NULL,
+	record_id TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	pushed INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (collection, record_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_journal (
+	seq INTEGER PRIMARY KEY AUTOINCREMENT,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_config_cache (
+	collection TEXT NOT NULL,
+	record_id TEXT NOT NULL,
+	hash TEXT NOT NULL,
+	PRIMARY KEY (collection, record_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_providers_sync_id AFTER INSERT ON providers
+WHEN NEW.sync_id = ''
+BEGIN
+	UPDATE providers SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_models_sync_id AFTER INSERT ON models
+WHEN NEW.sync_id = ''
+BEGIN
+	UPDATE models SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_credits_sync_id AFTER INSERT ON provider_credits
+BEGIN
+	UPDATE provider_credits SET
+		sync_id = CASE WHEN NEW.sync_id <> '' THEN NEW.sync_id ELSE lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) END,
+		updated_at = CASE WHEN NEW.updated_at <> '' THEN NEW.updated_at ELSE COALESCE(NULLIF(NEW.created_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) END
+	WHERE id = NEW.id AND (NEW.sync_id = '' OR NEW.updated_at = '');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_api_keys_sync_id AFTER INSERT ON api_keys
+BEGIN
+	UPDATE api_keys SET
+		sync_id = CASE WHEN NEW.sync_id <> '' THEN NEW.sync_id ELSE lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) END,
+		updated_at = CASE WHEN NEW.updated_at <> '' THEN NEW.updated_at ELSE COALESCE(NULLIF(NEW.created_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) END
+	WHERE id = NEW.id AND (NEW.sync_id = '' OR NEW.updated_at = '');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_projects_sync_id AFTER INSERT ON projects
+WHEN NEW.sync_id = ''
+BEGIN
+	UPDATE projects SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_notifications_sync_id AFTER INSERT ON notifications
+BEGIN
+	UPDATE notifications SET
+		sync_id = CASE WHEN NEW.sync_id <> '' THEN NEW.sync_id ELSE lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) END,
+		updated_at = CASE WHEN NEW.updated_at <> '' THEN NEW.updated_at ELSE COALESCE(NULLIF(NEW.created_at, ''), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) END
+	WHERE id = NEW.id AND (NEW.sync_id = '' OR NEW.updated_at = '');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at AFTER INSERT ON settings
+WHEN NEW.updated_at = ''
+BEGIN
+	UPDATE settings SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE key = NEW.key;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_usage_sync_id AFTER INSERT ON usage_events
+BEGIN
+	UPDATE usage_events SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id AND NEW.sync_id = '';
+END;
+CREATE TRIGGER IF NOT EXISTS trg_request_logs_sync_id AFTER INSERT ON request_logs
+BEGIN
+	UPDATE request_logs SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id AND NEW.sync_id = '';
+END;
+CREATE TRIGGER IF NOT EXISTS trg_attempts_sync_id AFTER INSERT ON routing_attempts
+BEGIN
+	UPDATE routing_attempts SET sync_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', (abs(random()) % 4) + 1, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))) WHERE id = NEW.id AND NEW.sync_id = '';
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_journal_providers_ai AFTER INSERT ON providers WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_providers_au AFTER UPDATE ON providers WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_providers_ad AFTER DELETE ON providers WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_models_ai AFTER INSERT ON models WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_models_au AFTER UPDATE ON models WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_models_ad AFTER DELETE ON models WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_credits_ai AFTER INSERT ON provider_credits WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_credits_au AFTER UPDATE ON provider_credits WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_credits_ad AFTER DELETE ON provider_credits WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_api_keys_ai AFTER INSERT ON api_keys WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_api_keys_au AFTER UPDATE ON api_keys WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_api_keys_ad AFTER DELETE ON api_keys WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_projects_ai AFTER INSERT ON projects WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_projects_au AFTER UPDATE ON projects WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_projects_ad AFTER DELETE ON projects WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_notifications_ai AFTER INSERT ON notifications WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_notifications_au AFTER UPDATE ON notifications WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_notifications_ad AFTER DELETE ON notifications WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_settings_ai AFTER INSERT ON settings WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_settings_au AFTER UPDATE ON settings WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_settings_ad AFTER DELETE ON settings WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_usage_ai AFTER INSERT ON usage_events WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_request_logs_ai AFTER INSERT ON request_logs WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+CREATE TRIGGER IF NOT EXISTS trg_journal_attempts_ai AFTER INSERT ON routing_attempts WHEN COALESCE((SELECT value FROM sync_meta WHERE key = 'applying_remote'), '0') <> '1' BEGIN INSERT INTO sync_journal(created_at) VALUES (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')); END;
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.
@@ -285,6 +452,22 @@ func (s *Store) Migrate() error {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
+		}
+		if m.version == 10 {
+			var hasSyncID int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('providers') WHERE name = 'sync_id'`).Scan(&hasSyncID); err == nil && hasSyncID > 0 {
+				// Replay on an already-upgraded schema (e.g. after manually
+				// resetting user_version): bump the version without re-adding
+				// columns.
+				if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+				if err := tx.Commit(); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		if _, err := tx.Exec(m.sql); err != nil {
 			_ = tx.Rollback()

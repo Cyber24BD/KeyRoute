@@ -40,8 +40,8 @@ func scanAPIKey(sc interface{ Scan(...any) error }) (APIKey, error) {
 func (s *Store) CreateAPIKey(k *APIKey) error {
 	ts := now()
 	k.CreatedAt = ts
-	res, err := s.db.Exec(`INSERT INTO api_keys(name, prefix, key_ref, enabled, created_at, last_used_at) VALUES(?, ?, ?, ?, ?, '')`,
-		k.Name, k.Prefix, k.KeyRef, boolInt(k.Enabled), ts)
+	res, err := s.db.Exec(`INSERT INTO api_keys(name, prefix, key_ref, enabled, created_at, last_used_at, updated_at) VALUES(?, ?, ?, ?, ?, '', ?)`,
+		k.Name, k.Prefix, k.KeyRef, boolInt(k.Enabled), ts, ts)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,23 @@ func (s *Store) DeleteAPIKey(id int64) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE projects SET api_key_id = NULL WHERE api_key_id = ?`, id); err != nil {
+	var sid string
+	if err := tx.QueryRow(`SELECT COALESCE(sync_id, '') FROM api_keys WHERE id = ?`, id).Scan(&sid); err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	ts := now()
+	if sid != "" {
+		if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('api_key', ?, ?, 0)
+			ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, ts); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`UPDATE projects SET api_key_id = NULL, updated_at = ? WHERE api_key_id = ?`, ts, id); err != nil {
 		_ = tx.Rollback()
 		return err
 	}
@@ -238,10 +254,33 @@ func (s *Store) GetProject(id int64) (Project, error) {
 	return p, nil
 }
 
-// DeleteProject removes a project record (the opencode.json file is left as-is).
+// DeleteProject removes a project record and queues a sync tombstone (the
+// opencode.json file is left as-is).
 func (s *Store) DeleteProject(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM projects WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	var sid string
+	if err := tx.QueryRow(`SELECT COALESCE(sync_id, '') FROM projects WHERE id = ?`, id).Scan(&sid); err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if sid != "" {
+		if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('project', ?, ?, 0)
+			ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, now()); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM projects WHERE id = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // APIKeyUsage is a per-key analytics row.

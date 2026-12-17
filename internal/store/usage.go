@@ -39,6 +39,11 @@ type UsageEvent struct {
 	APIKeyName        string  `json:"apiKeyName"`
 	DurationMS        int64   `json:"durationMs"`
 	CreatedAt         string  `json:"createdAt"`
+	// Sync attribution (not shown directly in the UI list).
+	SyncID     string `json:"-"`
+	DeviceID   string `json:"deviceId,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+	SessionID  string `json:"sessionId,omitempty"`
 }
 
 // MaxRequestLogs is the maximum number of request-log entries kept in the
@@ -56,18 +61,33 @@ func (s *Store) InsertUsageEvent(e *UsageEvent) error {
 	if e.CreatedAt == "" {
 		e.CreatedAt = now()
 	}
+	if e.SyncID == "" {
+		e.SyncID = NewUUID()
+	}
+	ctx := s.syncContext()
+	if e.DeviceID == "" {
+		e.DeviceID = ctx.DeviceID
+	}
+	if e.DeviceName == "" {
+		e.DeviceName = ctx.DeviceName
+	}
+	if e.SessionID == "" {
+		e.SessionID = ctx.SessionID
+	}
 	res, err := s.db.Exec(`INSERT INTO usage_events(
 		request_id, provider_id, model_id, requested_model, endpoint, stream,
 		prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
 		user_messages, assistant_messages, system_messages, tool_calls,
 		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings,
-		api_key_id, api_key_name, duration_ms, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		api_key_id, api_key_name, duration_ms, created_at,
+		sync_id, device_id, device_name, session_id)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.RequestID, nullableID(e.ProviderID), nullableID(e.ModelID), e.RequestedModel, e.Endpoint, boolInt(e.Stream),
 		e.PromptTokens, e.CompletionTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
 		e.UserMessages, e.AssistantMessages, e.SystemMessages, e.ToolCalls,
 		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings,
-		nullableID(e.APIKeyID), e.APIKeyName, e.DurationMS, e.CreatedAt)
+		nullableID(e.APIKeyID), e.APIKeyName, e.DurationMS, e.CreatedAt,
+		e.SyncID, e.DeviceID, e.DeviceName, e.SessionID)
 	if err != nil {
 		return err
 	}
@@ -87,13 +107,15 @@ func (s *Store) insertRequestLog(e *UsageEvent) {
 		prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
 		user_messages, assistant_messages, system_messages, tool_calls,
 		cost_estimate, currency, status, error_code, error_message, stream_error, aborted, cache_savings,
-		api_key_id, api_key_name, duration_ms, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		api_key_id, api_key_name, duration_ms, created_at,
+		sync_id, device_id, device_name, session_id)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.RequestID, nullableID(e.ProviderID), nullableID(e.ModelID), e.RequestedModel, e.Endpoint, boolInt(e.Stream),
 		e.PromptTokens, e.CompletionTokens, e.CacheReadTokens, e.CacheWriteTokens, e.ReasoningTokens, e.TotalTokens,
 		e.UserMessages, e.AssistantMessages, e.SystemMessages, e.ToolCalls,
 		e.CostEstimate, e.Currency, e.Status, e.ErrorCode, e.ErrorMessage, e.StreamError, boolInt(e.Aborted), e.CacheSavings,
-		nullableID(e.APIKeyID), e.APIKeyName, e.DurationMS, e.CreatedAt)
+		nullableID(e.APIKeyID), e.APIKeyName, e.DurationMS, e.CreatedAt,
+		e.SyncID, e.DeviceID, e.DeviceName, e.SessionID)
 	if err != nil {
 		return
 	}
@@ -199,6 +221,10 @@ type RoutingAttempt struct {
 	WaitMS       int64  `json:"waitMs"`
 	DurationMS   int64  `json:"durationMs"`
 	CreatedAt    string `json:"createdAt"`
+	SyncID       string `json:"-"`
+	DeviceID     string `json:"-"`
+	DeviceName   string `json:"-"`
+	SessionID    string `json:"-"`
 }
 
 // InsertRoutingAttempt stores one routing attempt.
@@ -206,10 +232,25 @@ func (s *Store) InsertRoutingAttempt(a *RoutingAttempt) error {
 	if a.CreatedAt == "" {
 		a.CreatedAt = now()
 	}
+	ctx := s.syncContext()
+	if a.SyncID == "" {
+		a.SyncID = NewUUID()
+	}
+	if a.DeviceID == "" {
+		a.DeviceID = ctx.DeviceID
+	}
+	if a.DeviceName == "" {
+		a.DeviceName = ctx.DeviceName
+	}
+	if a.SessionID == "" {
+		a.SessionID = ctx.SessionID
+	}
 	res, err := s.db.Exec(`INSERT INTO routing_attempts(
-		request_id, attempt_index, provider_id, model_id, status, http_status, error, action, error_kind, wait_ms, duration_ms, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.RequestID, a.AttemptIndex, nullableID(a.ProviderID), nullableID(a.ModelID), a.Status, a.HTTPStatus, a.Error, a.Action, a.ErrorKind, a.WaitMS, a.DurationMS, a.CreatedAt)
+		request_id, attempt_index, provider_id, model_id, status, http_status, error, action, error_kind, wait_ms, duration_ms, created_at,
+		sync_id, device_id, device_name, session_id)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.RequestID, a.AttemptIndex, nullableID(a.ProviderID), nullableID(a.ModelID), a.Status, a.HTTPStatus, a.Error, a.Action, a.ErrorKind, a.WaitMS, a.DurationMS, a.CreatedAt,
+		a.SyncID, a.DeviceID, a.DeviceName, a.SessionID)
 	if err != nil {
 		return err
 	}

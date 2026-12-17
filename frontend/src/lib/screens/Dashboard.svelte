@@ -2,27 +2,50 @@
   import { onMount } from "svelte";
   import * as AppService from "../../../bindings/keyroute/appservice";
   import type { Status } from "../../../bindings/keyroute/models";
+  import type { SyncStatus } from "../../../bindings/keyroute/internal/sync/models";
   import PageHeader from "../components/PageHeader.svelte";
   import {
     Copy, Check, RefreshCw, KeyRound, Route, ChartColumn, ScrollText,
     Activity, Coins, Zap, MessageSquare, Wrench, ArrowUpRight, Database, ShieldCheck, CircleDot,
+    Cloud, CloudOff, Users, TriangleAlert,
   } from "lucide-svelte";
-  import { formatCompact, formatCost, formatNumber, errorMessage } from "../format";
+  import { formatCompact, formatCost, formatDate, formatNumber, errorMessage } from "../format";
   import { toasts } from "../toast.svelte";
 
   let { onNavigate }: { onNavigate: (tab: string) => void } = $props();
   let status = $state<Status | null>(null);
+  let syncStatus = $state<SyncStatus | null>(null);
   let loading = $state(true);
+  let syncing = $state(false);
   let copied = $state(false);
 
   async function refresh() {
     loading = true;
     try {
-      status = await AppService.GetStatus();
+      const [s, sync] = await Promise.all([
+        AppService.GetStatus(),
+        AppService.GetSyncStatus().catch(() => null),
+      ]);
+      status = s;
+      syncStatus = sync;
     } catch (e) {
       toasts.error(errorMessage(e));
     } finally {
       loading = false;
+    }
+  }
+
+  async function syncNow() {
+    syncing = true;
+    try {
+      const result = await AppService.SyncNow();
+      toasts.success(`Synced — pulled ${result.pulled}, applied ${result.applied}, pushed ${result.pushed}.`);
+      await refresh();
+    } catch (e) {
+      toasts.error(errorMessage(e));
+      await refresh();
+    } finally {
+      syncing = false;
     }
   }
 
@@ -37,7 +60,23 @@
     }
   }
 
-  onMount(refresh);
+  onMount(() => {
+    refresh();
+    const timer = setInterval(async () => {
+      if (syncing) return;
+      try {
+        const [s, sync] = await Promise.all([
+          AppService.GetStatus(),
+          AppService.GetSyncStatus().catch(() => syncStatus),
+        ]);
+        status = s;
+        syncStatus = sync;
+      } catch {
+        // keep the last dashboard state on polling failures
+      }
+    }, 12000);
+    return () => clearInterval(timer);
+  });
 </script>
 
 <PageHeader eyebrow="Overview" title="Dashboard" subtitle="Your local OpenAI-compatible endpoint and lifetime usage at a glance.">
@@ -120,6 +159,58 @@
         </div>
         <div class="num mt-3 text-[30px] font-semibold leading-none">{status.autoCandidates}</div>
         <div class="mt-2.5 text-xs text-muted">enabled models in fallback order</div>
+      </div>
+    </section>
+
+    <!-- Cloud sync status -->
+    <section class="card p-5">
+      <div class="flex flex-wrap items-center justify-between gap-4">
+        <div class="flex min-w-0 items-start gap-3">
+          <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl {syncStatus?.configured ? 'bg-oksoft text-ok' : 'bg-surface2 text-muted'}">
+            {#if syncStatus?.configured}<Cloud size={18} />{:else}<CloudOff size={18} />{/if}
+          </div>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-sm font-semibold tracking-[-0.01em]">Cloud sync</h2>
+              {#if syncStatus?.configured}
+                <span class="chip-ok"><CircleDot size={11} /> {syncStatus.syncing ? "syncing" : "connected"}</span>
+                {#if syncStatus.pendingChanges > 0}
+                  <span class="chip-warn">{formatNumber(syncStatus.pendingChanges)} pending</span>
+                {/if}
+              {:else}
+                <span class="chip-neutral">not set up</span>
+              {/if}
+            </div>
+            {#if syncStatus?.configured}
+              <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+                <span>Last sync: <span class="text-ink2">{syncStatus.lastSyncAt ? formatDate(syncStatus.lastSyncAt) : "not yet"}</span></span>
+                {#if syncStatus.session}
+                  <span class="inline-flex items-center gap-1"><Users size={12} /> {syncStatus.session.name} · <code class="font-mono text-[11px] tracking-[0.08em] text-ink2">{syncStatus.session.code}</code> · {syncStatus.session.maxDevices} PC limit</span>
+                {:else}
+                  <span>No active session</span>
+                {/if}
+              </div>
+              {#if syncStatus.lastError}
+                <div class="mt-1.5 flex items-center gap-1.5 text-xs text-bad"><TriangleAlert size={12} /> <span class="truncate" title={syncStatus.lastError}>{syncStatus.lastError}</span></div>
+              {/if}
+            {:else if syncStatus}
+              <p class="mt-1 text-xs text-muted">Connect Supabase in Settings to sync config and token totals across your PCs.</p>
+            {/if}
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          {#if syncStatus?.configured}
+            <button class="btn-secondary !h-9" onclick={syncNow} disabled={syncing || syncStatus.syncing}>
+              <RefreshCw size={14} class={syncing || syncStatus.syncing ? "animate-spin" : ""} />
+              {syncing || syncStatus.syncing ? "Syncing…" : "Sync now"}
+            </button>
+            <button class="btn-secondary !h-9" onclick={() => onNavigate("settings")}>Manage</button>
+          {:else}
+            <button class="btn-primary !h-9" onclick={() => onNavigate("settings")}>
+              <Cloud size={14} /> Set up sync
+            </button>
+          {/if}
+        </div>
       </div>
     </section>
 

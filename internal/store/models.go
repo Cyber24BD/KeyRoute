@@ -48,10 +48,10 @@ func (s *Store) GetSetting(key string) (string, bool, error) {
 	return value, true, nil
 }
 
-// SetSetting upserts a setting.
+// SetSetting upserts a setting and bumps its sync timestamp.
 func (s *Store) SetSetting(key, value string) error {
-	_, err := s.db.Exec(`INSERT INTO settings(key, value) VALUES(?, ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	_, err := s.db.Exec(`INSERT INTO settings(key, value, updated_at) VALUES(?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, value, now())
 	return err
 }
 
@@ -144,10 +144,70 @@ func (s *Store) UpdateProvider(p *Provider) error {
 	return err
 }
 
-// DeleteProvider removes a provider (cascading its models/credits).
+// DeleteProvider removes a provider (cascading its models/credits) and records
+// sync tombstones so the deletion propagates to other PCs.
 func (s *Store) DeleteProvider(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM providers WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	ts := now()
+	var providerSync string
+	if err := tx.QueryRow(`SELECT COALESCE(sync_id, '') FROM providers WHERE id = ?`, id).Scan(&providerSync); err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if providerSync != "" {
+		if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('provider', ?, ?, 0)
+			ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, providerSync, ts); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	rows, err := tx.Query(`SELECT sync_id FROM models WHERE provider_id = ? AND sync_id <> ''`, id)
+	if err == nil {
+		var childIDs []string
+		for rows.Next() {
+			var sid string
+			if scanErr := rows.Scan(&sid); scanErr == nil {
+				childIDs = append(childIDs, sid)
+			}
+		}
+		_ = rows.Close()
+		for _, sid := range childIDs {
+			if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('model', ?, ?, 0)
+				ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, ts); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+	}
+	rows, err = tx.Query(`SELECT sync_id FROM provider_credits WHERE provider_id = ? AND sync_id <> ''`, id)
+	if err == nil {
+		var childIDs []string
+		for rows.Next() {
+			var sid string
+			if scanErr := rows.Scan(&sid); scanErr == nil {
+				childIDs = append(childIDs, sid)
+			}
+		}
+		_ = rows.Close()
+		for _, sid := range childIDs {
+			if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('credit', ?, ?, 0)
+				ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, ts); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM providers WHERE id = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // ---------------------------------------------------------------------------
@@ -170,8 +230,8 @@ func (s *Store) AddCredit(c *Credit) error {
 		c.Currency = "USD"
 	}
 	c.CreatedAt = now()
-	res, err := s.db.Exec(`INSERT INTO provider_credits(provider_id, amount, currency, note, created_at) VALUES(?, ?, ?, ?, ?)`,
-		c.ProviderID, c.Amount, c.Currency, c.Note, c.CreatedAt)
+	res, err := s.db.Exec(`INSERT INTO provider_credits(provider_id, amount, currency, note, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)`,
+		c.ProviderID, c.Amount, c.Currency, c.Note, c.CreatedAt, c.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -204,10 +264,32 @@ func (s *Store) ListCredits(providerID int64) ([]Credit, error) {
 	return out, rows.Err()
 }
 
-// DeleteCredit removes a credit entry.
+// DeleteCredit removes a credit entry and queues a sync tombstone.
 func (s *Store) DeleteCredit(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM provider_credits WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	var sid string
+	if err := tx.QueryRow(`SELECT COALESCE(sync_id, '') FROM provider_credits WHERE id = ?`, id).Scan(&sid); err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if sid != "" {
+		if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('credit', ?, ?, 0)
+			ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, now()); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM provider_credits WHERE id = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // CreditTotals maps provider ID -> total credits added.
@@ -440,10 +522,32 @@ func (s *Store) AutoDisabledModels() ([]Model, error) {
 	return out, rows.Err()
 }
 
-// DeleteModel removes a model row.
+// DeleteModel removes a model row and queues a sync tombstone.
 func (s *Store) DeleteModel(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM models WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	var sid string
+	if err := tx.QueryRow(`SELECT COALESCE(sync_id, '') FROM models WHERE id = ?`, id).Scan(&sid); err != nil {
+		_ = tx.Rollback()
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if sid != "" {
+		if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('model', ?, ?, 0)
+			ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, now()); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM models WHERE id = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // ReorderModels assigns sort_order based on the given ordered IDs.

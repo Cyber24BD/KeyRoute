@@ -26,6 +26,7 @@ KeyRoute is a **local-first desktop app** that keeps your provider API keys, mod
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
 - [Using KeyRoute](#using-keyroute)
+- [Cloud sync (Supabase)](#cloud-sync-supabase)
 - [OpenCode integration](#opencode-integration)
 - [Local API reference](#local-api-reference)
 - [Privacy & your data](#privacy--your-data)
@@ -61,6 +62,7 @@ KeyRoute sits between your agents and your providers:
 | **Usage analytics** | Lifetime and per-provider/per-model tokens (input, output, cache, reasoning), message counts, tool calls, estimated cost, cache savings, and provider value comparison. |
 | **Request logs** | Every request with its routing attempts, selected model, status, timing and failure reason. |
 | **Encrypted backup & restore** | Export selected data — including provider and local API keys — to a password-protected `.krbak` file (Argon2id + AES-256-GCM). Import decrypts, shows a full dry-run preview with duplicate detection, then applies atomically without overwriting existing data or settings. |
+| **Cloud sync (optional)** | Sync providers, API keys, models, projects, credits, notifications, settings and token usage across your PCs through your own Supabase project. Client-side passphrase encryption, RLS isolation, named sync sessions with a PC limit and per-PC token breakdown. |
 | **Privacy** | Everything runs locally. No accounts, no cloud backend, no telemetry. |
 
 ---
@@ -190,6 +192,7 @@ go test ./internal/... ./cmd/...
 5. **Create local API keys** (optional but recommended) — OpenCode screen → create a `kr_local_…` key per project for authentication and per-project usage attribution. If no keys exist, the local endpoint accepts requests without auth (still reachable only from your machine).
 6. **Point your agent at KeyRoute** — base URL `http://127.0.0.1:11435/v1`, model `auto` (or an explicit model ID), API key = your local KeyRoute key.
 7. **Back up or restore** — Settings → *Backup & restore* exports your setup to an encrypted `.krbak` file and restores from one with a dry-run preview.
+8. **Sync across PCs (optional)** — Settings → *Supabase cloud sync* connects your own Supabase project; see [Cloud sync](#cloud-sync-supabase).
 
 ### Backup & restore
 
@@ -201,6 +204,60 @@ go test ./internal/... ./cmd/...
 - **Atomic apply** — confirmed imports run in a single transaction, store imported secrets with new key references, clean up secrets if the transaction fails, keep new models in the chosen routing position, prune request logs to the newest 500 entries and remove orphaned routing attempts.
 
 > Treat `.krbak` files like passwords: they contain your provider and local API keys. Store them somewhere safe and use a unique, strong passphrase. No encryption is literally unbreakable, so keep the file offline when you can.
+
+---
+
+## Cloud sync (Supabase)
+
+KeyRoute can keep the same configuration and usage totals on several PCs through **your own** Supabase project. Sync is optional and off by default; without it KeyRoute remains fully local.
+
+### One-time Supabase setup
+
+1. Create a project at [supabase.com](https://supabase.com) (the free tier is enough).
+2. In Supabase → **SQL Editor**, paste the schema from KeyRoute: Settings → *Supabase cloud sync* → **Supabase setup SQL** → **Copy SQL**, then run it. It creates private per-user tables (`keyroute_workspaces`, `keyroute_devices`, `keyroute_sessions`, `keyroute_session_members`, `keyroute_records`), Row Level Security policies and the sync RPC functions.
+3. In Supabase → **Authentication → Providers**, make sure **Email** is enabled. Create your user account (Authentication → Users → Add user) and confirm it if email confirmation is on.
+4. In Supabase → **Project Settings → API**, copy the **Project URL** and the **anon / publishable key**.
+
+### Connecting a PC
+
+Settings → *Supabase cloud sync*: enter the project URL, anon key, account email and password, and a **sync passphrase** (at least 8 characters).
+
+- The same account email and the same sync passphrase must be used on every PC. The passphrase is checked against an encrypted verifier stored in your workspace, so a wrong passphrase is rejected before any data is written.
+- The passphrase never leaves the PC. It is kept in the OS keychain (or the fallback secrets file) so automatic sync works on launch without asking again.
+- Supabase Auth access/refresh tokens are also stored there via KeyRoute's secrets manager.
+
+### What syncs
+
+- **Configuration:** providers, models, provider credits, local API keys, projects, notifications and non-device settings.
+- **History:** usage events (tokens/cost), request logs and routing attempts.
+- **Secrets:** provider API keys and local API keys are encrypted **client-side** before upload (Argon2id 64 MiB / 4 iterations → AES-256-GCM, `krseal:v1:` format). Supabase stores only ciphertext.
+
+Every record and config item carries a stable sync UUID, and references between records (for example a model's provider) are remapped to the local numeric IDs on each PC using those UUIDs. Deletes are soft tombstones that propagate; conflicting edits are resolved by last write (`updated_at` wins, tombstones win ties).
+
+Device-specific values are never synced: local port, theme/auto-mode settings, sync credentials and the sync metadata tables.
+
+### Sessions and per-PC token totals
+
+A **sync session** is a named room with a PC limit, identified by a short join code:
+
+- **Create a session (PC 1):** Settings → *Sync sessions* → name, PC limit (for example `1` for a solo session or `2` for a paired session) → **Create**. This PC joins automatically.
+- **Join a session (PC 2):** enter the code shown on PC 1 → **Join**. Supabase enforces the PC limit atomically on the server; an extra PC is rejected.
+- **Leave / close:** *Leave session* removes this PC (closing the session automatically when the last PC leaves). *Close for all PCs* ends the room for everyone.
+
+While a session is active, each request is stamped with a globally unique event ID, the PC ID and the session ID. Usage events are append-only and upserted idempotently, so syncing repeatedly never double-counts tokens. The combined session totals appear in the normal lifetime totals, with a per-PC breakdown (requests, prompt/completion tokens, total tokens, cost) on the Dashboard and in Settings. Closing a session keeps all merged tokens in lifetime totals and per-PC history.
+
+### Auto-sync behaviour
+
+- Sync runs when the app opens, shortly after local changes (a few seconds), periodically while running, and flushes pending changes on app close / session end.
+- The Dashboard shows sync state: connected/not set up, last sync and last error, pending local changes, active session and the Sync now button.
+- If a sync attempt fails (offline, expired token, etc.) local changes stay queued and retry automatically; the last error is shown in the UI.
+
+### Security model
+
+- Supabase Row Level Security restricts every table and RPC to `auth.uid()` — only your logged-in user can read or write your rows.
+- The anon key is safe to keep in the client (it is a public key); RLS is the access boundary.
+- API keys are encrypted on the PC with the sync passphrase before upload. The passphrase itself is never sent to Supabase.
+- The Supabase SQL is also available at `internal/sync/setup.sql` in the repository.
 
 ---
 
@@ -280,6 +337,7 @@ KeyRoute is built to keep your data on your machine.
 ### What leaves your machine
 
 - **Only the requests you make** to the provider endpoints you configure (chat completions and model discovery).
+- **If you enable cloud sync:** your KeyRoute config, encrypted API keys, usage/log records and sync session metadata are sent to the Supabase project you configure. Sync is off by default.
 - A lightweight connectivity probe: `GET https://api.openai.com/v1/models` every 5 seconds. It sends **no API key, no prompt and no user data**; it only checks whether the internet is reachable so auto-routing can pause and retry after network failures.
 - **Nothing else** — no telemetry, no analytics, no crash reporting, no update checks, no CDN assets (the UI is fully embedded in the app).
 
@@ -306,6 +364,7 @@ Inside the data directory:
 - Provider API keys and KeyRoute local API keys (`kr_local_…`) are stored in your **OS keychain** (Windows Credential Manager, macOS Keychain, Linux Secret Service) via `go-keyring`.
 - If the keychain is unavailable, KeyRoute falls back to `secrets.fallback` in the data directory. The UI warns you when the fallback is in use.
 - Keys are masked in the UI and never written to logs.
+- When cloud sync is enabled, the sync account tokens and the sync passphrase are stored in the same OS keychain (or fallback secrets file); provider and local API keys uploaded to Supabase are encrypted client-side first.
 
 ### Encrypted backups
 

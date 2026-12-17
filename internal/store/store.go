@@ -10,7 +10,8 @@ import (
 
 // Store wraps the local SQLite database.
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	syncCtx SyncContext
 }
 
 // Open opens (or creates) the SQLite database at path.

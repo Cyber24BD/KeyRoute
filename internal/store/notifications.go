@@ -28,9 +28,9 @@ func (s *Store) InsertNotification(n *Notification) error {
 	if n.CreatedAt == "" {
 		n.CreatedAt = now()
 	}
-	res, err := s.db.Exec(`INSERT INTO notifications(kind, severity, title, message, provider_id, model_id, read, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.Kind, n.Severity, n.Title, n.Message, nullableID(n.ProviderID), nullableID(n.ModelID), boolInt(n.Read), n.CreatedAt)
+	res, err := s.db.Exec(`INSERT INTO notifications(kind, severity, title, message, provider_id, model_id, read, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.Kind, n.Severity, n.Title, n.Message, nullableID(n.ProviderID), nullableID(n.ModelID), boolInt(n.Read), n.CreatedAt, n.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -80,24 +80,74 @@ func (s *Store) UnreadNotificationCount() (int, error) {
 
 // MarkNotificationRead marks one notification as read.
 func (s *Store) MarkNotificationRead(id int64) error {
-	_, err := s.db.Exec(`UPDATE notifications SET read = 1 WHERE id = ?`, id)
+	_, err := s.db.Exec(`UPDATE notifications SET read = 1, updated_at = ? WHERE id = ?`, now(), id)
 	return err
 }
 
 // MarkAllNotificationsRead marks every notification as read.
 func (s *Store) MarkAllNotificationsRead() error {
-	_, err := s.db.Exec(`UPDATE notifications SET read = 1 WHERE read = 0`)
+	_, err := s.db.Exec(`UPDATE notifications SET read = 1, updated_at = ? WHERE read = 0`, now())
 	return err
 }
 
-// DeleteNotification removes a notification.
+// DeleteNotification removes a notification and queues a sync tombstone.
 func (s *Store) DeleteNotification(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM notifications WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	var sid string
+	if err := tx.QueryRow(`SELECT COALESCE(sync_id, '') FROM notifications WHERE id = ?`, id).Scan(&sid); err != nil {
+		_ = tx.Rollback()
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	}
+	if sid != "" {
+		if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('notification', ?, ?, 0)
+			ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, now()); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM notifications WHERE id = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
-// ClearNotifications removes all notifications.
+// ClearNotifications removes all notifications and queues sync tombstones.
 func (s *Store) ClearNotifications() error {
-	_, err := s.db.Exec(`DELETE FROM notifications`)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	ts := now()
+	rows, err := tx.Query(`SELECT sync_id FROM notifications WHERE sync_id <> ''`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var sid string
+		if scanErr := rows.Scan(&sid); scanErr == nil {
+			ids = append(ids, sid)
+		}
+	}
+	_ = rows.Close()
+	for _, sid := range ids {
+		if _, err := tx.Exec(`INSERT INTO sync_tombstones(collection, record_id, updated_at, pushed) VALUES('notification', ?, ?, 0)
+			ON CONFLICT(collection, record_id) DO UPDATE SET updated_at = excluded.updated_at, pushed = 0`, sid, ts); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM notifications`); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
