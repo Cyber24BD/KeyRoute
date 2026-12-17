@@ -1,7 +1,52 @@
-# Secrets — must stay first
-opencode.json
+# =============================================================================
+# KeyRoute .gitignore
+# Local secrets, runtime data and build artifacts must never enter git.
+# =============================================================================
 
-# Go / Wails build output
+# --- Local secrets & credentials -------------------------------------------------
+
+# OpenCode project configs embed provider API keys in plaintext.
+opencode.json
+opencode.jsonc
+opencode.local.json
+.opencode/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Key material & certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# KeyRoute fallback secret store (in case KEYROUTE_DATA_DIR points into the repo)
+secrets.fallback
+secrets.fallback.*
+
+# --- Local runtime data ----------------------------------------------------------
+
+# SQLite databases and their journal / WAL / SHM sidecars
+*.db
+*.db-*
+*.db3
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+
+# Logs and local data directories
+*.log
+/logs/
+/data/
+/tmp/
+
+# --- Go / Wails build output -----------------------------------------------------
+
 bin/
 build/bin/
 *.exe
@@ -11,35 +56,41 @@ build/bin/
 *.dylib
 *.test
 *.out
-coverage.out
-coverage.html
+*.syso
+wails_windows_*.syso
 
-# Frontend
+# --- Frontend --------------------------------------------------------------------
+
 frontend/node_modules/
 frontend/dist/
 frontend/bindings/
+frontend/.svelte-kit/
+frontend/.vite/
 
-# Local runtime data
-*.db
-*.db-shm
-*.db-wal
-*.sqlite
-*.sqlite3
-/data/
-/logs/
-*.log
+# --- Wails / task caches ---------------------------------------------------------
 
-# Wails / task caches
 .task/
-wails_windows_*.syso
+.wails/
 
-# Environment / secrets
-.env
-.env.*
-!.env.example
+# --- Coverage & profiling --------------------------------------------------------
 
-# IDE / OS
+coverage.out
+coverage.html
+*.prof
+
+# --- Backup / patch leftovers ----------------------------------------------------
+
+*.bak
+*.bak-*
+*.orig
+*.rej
+*.swp
+*.swo
+
+# --- IDE / OS --------------------------------------------------------------------
+
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
+desktop.ini
