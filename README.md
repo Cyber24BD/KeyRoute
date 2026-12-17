@@ -12,6 +12,10 @@ KeyRoute is a **local-first desktop app** that keeps your provider API keys, mod
 
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" alt="KeyRoute Dashboard — local OpenAI-compatible endpoint, usage overview and auto-routing candidates" width="900" />
+</p>
+
 ---
 
 ## Table of contents
@@ -308,7 +312,7 @@ keyroute/
 │   ├── src/lib/screens/      # Dashboard, Providers, Models, Usage, Logs, OpenCode, Settings
 │   └── src/lib/components/   # Shared UI components
 ├── build/                    # Wails v3 platform packaging assets
-├── docs/                     # PLAN.md and PROGRESS.md
+├── docs/                     # PLAN.md, PROGRESS.md and screenshots
 ├── .gitignore                # Hardened ignores for secrets, data and build output
 └── LICENSE                   # MIT
 ```
