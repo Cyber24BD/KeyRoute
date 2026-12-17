@@ -47,13 +47,15 @@ secrets.fallback.*
 
 # --- Go / Wails build output -----------------------------------------------------
 
-# The published portable Windows build is tracked for direct download; all other
-# build artifacts (including older binaries in bin/) stay ignored.
+# The published Windows and Linux packages are tracked for direct download; all
+# other build artifacts (including older binaries in bin/) stay ignored.
 bin/*
 build/bin/
+build/linux/*.desktop
 *.exe
 *.exe~
 !bin/keyroute.exe
+!bin/keyroute.deb
 *.dll
 *.so
 *.dylib

@@ -9,8 +9,11 @@ description: |
   Local API Key & Response Manager.
   Local OpenAI-compatible gateway with provider fallback and usage analytics.
 vendor: "KeyRoute"
-homepage: "https://github.com/"
+homepage: "https://github.com/Cyber24BD/KeyRoute"
 license: "MIT"
+depends:
+  - libgtk-3-0
+  - libwebkit2gtk-4.1-0
 contents:
   - src: ./bin/keyroute
     dst: /usr/bin/keyroute

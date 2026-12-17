@@ -8,7 +8,7 @@ KeyRoute is a **local-first desktop app** that keeps your provider API keys, mod
 
 **Local-first** · **No telemetry** · **Keys in your OS keychain** · **Open source (MIT)**
 
-**[Download portable Windows build (`keyroute.exe`)](bin/keyroute.exe)**
+**[Download Windows build (`keyroute.exe`)](bin/keyroute.exe)** · **[Download Linux package (`keyroute.deb`)](bin/keyroute.deb)**
 
 </div>
 
@@ -102,13 +102,21 @@ flowchart LR
 
 ## Quick start
 
-### Download (Windows)
+### Download
 
-Don't want to build from source? Grab the ready-to-run portable Windows build:
+Don't want to build from source? Grab a ready-to-run build for your platform:
 
-**[Download `keyroute.exe`](bin/keyroute.exe)**
+**Windows** — portable, no installer required: **[`keyroute.exe`](bin/keyroute.exe)**
 
-No installer required — download, double-click and KeyRoute starts on `http://127.0.0.1:11435`.
+Download, double-click and KeyRoute starts on `http://127.0.0.1:11435`.
+
+**Linux (Debian, Ubuntu, Zorin, Mint)** — Debian package: **[`keyroute.deb`](bin/keyroute.deb)**
+
+```bash
+sudo apt install ./keyroute.deb
+```
+
+Installs `/usr/bin/keyroute` plus a desktop launcher and icon. GTK3 and WebKit2GTK 4.1 (`libgtk-3-0`, `libwebkit2gtk-4.1-0`) are declared as package dependencies, so `apt` pulls them in automatically.
 
 ### Requirements
 
@@ -117,6 +125,8 @@ No installer required — download, double-click and KeyRoute starts on `http://
 - **Node.js 20+ and npm**
 - **Wails v3 CLI** — `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0`
 - **Task runner** — `go install github.com/go-task/task/v3/cmd/task@latest`
+- **Linux only** — `pkg-config`, `libgtk-3-dev` and `libwebkit2gtk-4.1-dev` (`sudo apt install pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`), and install the Wails CLI with `-tags gtk3`:
+  `go install -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0`
 
 ### Build & run the desktop app (Windows)
 
@@ -127,6 +137,24 @@ wails3 task build CGO_ENABLED=1
 ```
 
 The build generates frontend bindings, builds the Svelte UI, embeds it and produces a portable `bin\keyroute.exe`.
+
+### Build & package the desktop app (Linux)
+
+```bash
+# one-time system dependencies (Debian/Ubuntu)
+sudo apt install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+
+# build the desktop binary
+wails3 task build EXTRA_TAGS=gtk3
+
+# build the .deb (output: bin/keyroute.deb)
+wails3 task linux:create:deb EXTRA_TAGS=gtk3
+
+# or build every Linux package: AppImage, .deb, .rpm and AUR
+wails3 task linux:package EXTRA_TAGS=gtk3
+```
+
+`EXTRA_TAGS=gtk3` is required when building against GTK3/WebKit2GTK 4.1 (the stack installed by the packages above). Without it, Wails v3 targets GTK4/WebKit 6.0. GTK3 builds run on Ubuntu 22.04+, Debian 12+ and their derivatives.
 
 ### Headless server (no GUI)
 
@@ -353,7 +381,8 @@ cd frontend; npm run check
 
 - [ ] Anthropic-compatible local route `POST /v1/messages` (Claude Code support)
 - [ ] OpenAI Responses API route `POST /v1/responses` (Codex support)
-- [ ] Linux `.deb` packaging and CI builds
+- [x] Linux `.deb` packaging
+- [ ] CI builds for Windows and Linux
 - [ ] Additional auto-routing policies beyond strict priority
 
 See [`docs/PROGRESS.md`](docs/PROGRESS.md) for the current milestone status.
