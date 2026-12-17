@@ -8,6 +8,8 @@ KeyRoute is a **local-first desktop app** that keeps your provider API keys, mod
 
 **Local-first** · **No telemetry** · **Keys in your OS keychain** · **Open source (MIT)**
 
+**[Download portable Windows build (`keyroute.exe`)](bin/keyroute.exe)**
+
 </div>
 
 ---
@@ -95,6 +97,14 @@ flowchart LR
 ---
 
 ## Quick start
+
+### Download (Windows)
+
+Don't want to build from source? Grab the ready-to-run portable Windows build:
+
+**[Download `keyroute.exe`](bin/keyroute.exe)**
+
+No installer required — download, double-click and KeyRoute starts on `http://127.0.0.1:11435`.
 
 ### Requirements
 
@@ -258,7 +268,7 @@ This repository's [`.gitignore`](.gitignore) excludes:
 
 - **Secrets & credentials:** `opencode.json`, `opencode.jsonc`, `.opencode/`, `.env*`, `secrets.fallback*`, certificates and key files (`*.pem`, `*.key`, `*.p12`, `*.pfx`, …)
 - **Runtime data:** `*.db`, `*.db-*` (WAL/SHM/journal), `*.sqlite*`, `*.log`, `/logs/`, `/data/`, `/tmp/`
-- **Build output:** `bin/`, `*.exe`, `*.syso`, `frontend/dist/`, `frontend/bindings/`, `frontend/node_modules/`
+- **Build output:** everything in `bin/` except the published `bin/keyroute.exe`, plus other `*.exe`, `*.syso`, `frontend/dist/`, `frontend/bindings/`, `frontend/node_modules/`
 - **Caches, coverage, IDE/OS files and backups** (`.task/`, `.wails/`, `*.bak*`, `.idea/`, `.vscode/`, `.DS_Store`, …)
 
 Before publishing or pushing, verify what will actually be tracked:
@@ -268,7 +278,7 @@ Before publishing or pushing, verify what will actually be tracked:
 git status --ignored --short
 
 # 2. Nothing sensitive should appear in the tracked file list
-git ls-files | Select-String -Pattern 'opencode\.json|\.env|secrets\.fallback|\.(db|db-|log|exe|syso|pem|key)($|-)'
+git ls-files | Select-String -Pattern 'opencode\.json|\.env|secrets\.fallback|\.(db|db-|log|syso|pem|key)($|-)'
 ```
 
 > If a real key is ever committed by accident, **rotate it immediately** — removing it in a later commit does not remove it from git history.
