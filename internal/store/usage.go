@@ -3,41 +3,42 @@ package store
 import (
 	"database/sql"
 	"strings"
+	"time"
 )
 
 // UsageEvent is one proxied request record.
 type UsageEvent struct {
-	ID               int64   `json:"id"`
-	RequestID        string  `json:"requestId"`
-	ProviderID       int64   `json:"providerId"`
-	ProviderName     string  `json:"providerName"`
-	ModelID          int64   `json:"modelId"`
-	ModelName        string  `json:"modelName"`
-	RequestedModel   string  `json:"requestedModel"`
-	Endpoint         string  `json:"endpoint"`
-	Stream           bool    `json:"stream"`
-	PromptTokens     int     `json:"promptTokens"`
-	CompletionTokens int     `json:"completionTokens"`
-	CacheReadTokens  int     `json:"cacheReadTokens"`
-	CacheWriteTokens int     `json:"cacheWriteTokens"`
-	ReasoningTokens  int     `json:"reasoningTokens"`
-	TotalTokens      int     `json:"totalTokens"`
-	UserMessages     int     `json:"userMessages"`
-	AssistantMessages int    `json:"assistantMessages"`
-	SystemMessages   int     `json:"systemMessages"`
-	ToolCalls        int     `json:"toolCalls"`
-	CostEstimate     float64 `json:"costEstimate"`
-	Currency         string  `json:"currency"`
-	Status           string  `json:"status"`
-	ErrorCode        string  `json:"errorCode"`
-	ErrorMessage     string  `json:"errorMessage"`
-	StreamError      string  `json:"streamError"`
-	Aborted          bool    `json:"aborted"`
-	CacheSavings     float64 `json:"cacheSavings"`
-	APIKeyID         int64   `json:"apiKeyId"`
-	APIKeyName       string  `json:"apiKeyName"`
-	DurationMS       int64   `json:"durationMs"`
-	CreatedAt        string  `json:"createdAt"`
+	ID                int64   `json:"id"`
+	RequestID         string  `json:"requestId"`
+	ProviderID        int64   `json:"providerId"`
+	ProviderName      string  `json:"providerName"`
+	ModelID           int64   `json:"modelId"`
+	ModelName         string  `json:"modelName"`
+	RequestedModel    string  `json:"requestedModel"`
+	Endpoint          string  `json:"endpoint"`
+	Stream            bool    `json:"stream"`
+	PromptTokens      int     `json:"promptTokens"`
+	CompletionTokens  int     `json:"completionTokens"`
+	CacheReadTokens   int     `json:"cacheReadTokens"`
+	CacheWriteTokens  int     `json:"cacheWriteTokens"`
+	ReasoningTokens   int     `json:"reasoningTokens"`
+	TotalTokens       int     `json:"totalTokens"`
+	UserMessages      int     `json:"userMessages"`
+	AssistantMessages int     `json:"assistantMessages"`
+	SystemMessages    int     `json:"systemMessages"`
+	ToolCalls         int     `json:"toolCalls"`
+	CostEstimate      float64 `json:"costEstimate"`
+	Currency          string  `json:"currency"`
+	Status            string  `json:"status"`
+	ErrorCode         string  `json:"errorCode"`
+	ErrorMessage      string  `json:"errorMessage"`
+	StreamError       string  `json:"streamError"`
+	Aborted           bool    `json:"aborted"`
+	CacheSavings      float64 `json:"cacheSavings"`
+	APIKeyID          int64   `json:"apiKeyId"`
+	APIKeyName        string  `json:"apiKeyName"`
+	DurationMS        int64   `json:"durationMs"`
+	CreatedAt         string  `json:"createdAt"`
 }
 
 // MaxRequestLogs is the maximum number of request-log entries kept in the
@@ -451,33 +452,49 @@ type DailyUsage struct {
 	Cost        float64 `json:"cost"`
 }
 
-// UsageByDay returns daily aggregates for the last n days.
+// UsageByDay returns daily aggregates for the last n calendar days, oldest
+// first. Days without usage are included with zero values so charts always
+// have a continuous time axis.
 func (s *Store) UsageByDay(days int) ([]DailyUsage, error) {
 	if days <= 0 || days > 365 {
 		days = 30
 	}
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	start := today.AddDate(0, 0, -(days - 1))
+	startDay := start.Format("2006-01-02")
+	todayStr := today.Format("2006-01-02")
+
 	rows, err := s.db.Query(`SELECT substr(created_at, 1, 10) AS day, COUNT(*),
 		COALESCE(SUM(total_tokens), 0), COALESCE(SUM(cost_estimate), 0)
 		FROM usage_events
-		GROUP BY day ORDER BY day DESC LIMIT ?`, days)
+		WHERE substr(created_at, 1, 10) BETWEEN ? AND ?
+		GROUP BY day ORDER BY day ASC`, startDay, todayStr)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []DailyUsage
+
+	byDay := make(map[string]DailyUsage, days)
 	for rows.Next() {
 		var d DailyUsage
 		if err := rows.Scan(&d.Day, &d.Requests, &d.TotalTokens, &d.Cost); err != nil {
 			return nil, err
 		}
-		out = append(out, d)
+		byDay[d.Day] = d
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// Return chronological order for charting.
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
+
+	out := make([]DailyUsage, 0, days)
+	for i := 0; i < days; i++ {
+		day := start.AddDate(0, 0, i).Format("2006-01-02")
+		if d, ok := byDay[day]; ok {
+			out = append(out, d)
+		} else {
+			out = append(out, DailyUsage{Day: day})
+		}
 	}
 	return out, nil
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func openTestStore(t *testing.T) *Store {
@@ -356,7 +357,19 @@ func TestUsageAggregates(t *testing.T) {
 	}
 
 	days, err := st.UsageByDay(7)
-	if err != nil || len(days) != 1 || days[0].Requests != 3 {
+	if err != nil || len(days) != 7 {
 		t.Fatalf("by day: %+v %v", days, err)
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	for i := 0; i < 6; i++ {
+		if days[i].Requests != 0 || days[i].TotalTokens != 0 {
+			t.Fatalf("empty day %d should be zero-filled: %+v", i, days[i])
+		}
+		if days[i].Day >= days[i+1].Day {
+			t.Fatalf("days not chronological: %+v", days)
+		}
+	}
+	if days[6].Day != today || days[6].Requests != 3 || days[6].TotalTokens != 2000 {
+		t.Fatalf("today bucket: %+v", days[6])
 	}
 }

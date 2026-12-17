@@ -28,7 +28,10 @@
 
   onMount(load);
 
-  let maxDayTokens = $derived(Math.max(1, ...(summary?.byDay ?? []).map((d) => d.totalTokens || 0)));
+  let byDay = $derived(summary?.byDay ?? []);
+  let hasDayActivity = $derived(byDay.some((d) => d.requests > 0 || (d.totalTokens ?? 0) > 0));
+  let maxDayTokens = $derived(Math.max(1, ...byDay.map((d) => d.totalTokens || 0)));
+  let midDayLabel = $derived(byDay.length > 0 ? byDay[Math.floor((byDay.length - 1) / 2)].day : "");
   let maxProviderTokens = $derived(Math.max(1, ...(summary?.byProvider ?? []).map((p) => p.totalTokens || 0)));
   let topModels = $derived([...(summary?.byModel ?? [])].slice(0, 6));
   let maxModelTokens = $derived(Math.max(1, ...topModels.map((m) => m.totalTokens || 0)));
@@ -85,28 +88,39 @@
           </div>
           <span class="eyebrow">last 30 days</span>
         </div>
-        {#if (summary.byDay ?? []).length === 0}
+        {#if byDay.length === 0 || !hasDayActivity}
           <div class="flex h-44 flex-col items-center justify-center gap-2 text-sm text-muted">
             <BarChart3 size={22} class="text-muted/50" />
-            No usage recorded yet.
+            No usage recorded in the last 30 days.
           </div>
         {:else}
-          <div class="mt-5 flex h-44 items-end gap-[3px] rounded-xl border border-line bg-surface2/40 px-3 pb-3 pt-4">
-            {#each summary.byDay ?? [] as d (d.day)}
-              <div
-                class="group relative flex h-full flex-1 items-end"
-                title={`${d.day} — ${formatNumber(d.totalTokens)} tokens, ${d.requests} requests, ${formatCost(d.cost)}`}
-              >
+          <div class="relative mt-5 h-44 overflow-hidden rounded-xl border border-line bg-surface2/40 px-3 pb-3 pt-4">
+            <div class="pointer-events-none absolute inset-x-3 bottom-3 top-4 flex flex-col justify-between" aria-hidden="true">
+              {#each [0, 1, 2, 3] as i (i)}
+                <div class="h-px w-full bg-line/50"></div>
+              {/each}
+            </div>
+            <div class="relative flex h-full items-end gap-[3px]">
+              {#each byDay as d (d.day)}
+                {@const tokens = d.totalTokens || 0}
                 <div
-                  class="w-full rounded-t-[3px] bg-accent/75 transition group-hover:bg-accent"
-                  style="height: {Math.max(2, Math.round(((d.totalTokens || 0) / maxDayTokens) * 100))}%"
-                ></div>
-              </div>
-            {/each}
+                  class="group relative flex h-full min-w-0 flex-1 items-end justify-center"
+                  title={`${d.day} — ${formatNumber(tokens)} tokens, ${d.requests} requests, ${formatCost(d.cost)}`}
+                >
+                  {#if tokens > 0}
+                    <div
+                      class="w-full max-w-[26px] rounded-t-[3px] bg-accent/80 transition group-hover:bg-accent"
+                      style="height: {Math.max(3, Math.round((tokens / maxDayTokens) * 100))}%"
+                    ></div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
           </div>
           <div class="mt-2 flex justify-between px-1 text-[11px] text-muted">
-            <span>{(summary.byDay ?? [])[0]?.day}</span>
-            <span>{(summary.byDay ?? [])[(summary.byDay ?? []).length - 1]?.day}</span>
+            <span>{byDay[0]?.day}</span>
+            <span>{midDayLabel}</span>
+            <span>{byDay[byDay.length - 1]?.day}</span>
           </div>
         {/if}
       </section>
