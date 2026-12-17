@@ -52,13 +52,13 @@ func main() {
 	})
 
 	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "KeyRoute",
-		Width:     1280,
-		Height:    820,
-		MinWidth:  900,
-		MinHeight: 600,
+		Title:            "KeyRoute",
+		Width:            1280,
+		Height:           820,
+		MinWidth:         900,
+		MinHeight:        600,
 		BackgroundColour: application.NewRGB(248, 250, 252),
-		URL:       "/",
+		URL:              "/",
 	})
 
 	// Native folder picker for the OpenCode project wizard.
@@ -75,6 +75,28 @@ func main() {
 			return fmt.Errorf("folder does not exist: %s", folder)
 		}
 		return exec.Command("explorer", folder).Start()
+	}
+
+	// Native file pickers for encrypted backup export/import.
+	backupSavePicker = func(defaultName string) (string, error) {
+		return wailsApp.Dialog.SaveFileWithOptions(&application.SaveFileDialogOptions{
+			Title:                "Export encrypted KeyRoute backup",
+			Filename:             defaultName,
+			CanCreateDirectories: true,
+			Filters: []application.FileFilter{
+				{DisplayName: "KeyRoute Backup", Pattern: "*.krbak"},
+			},
+		}).PromptForSingleSelection()
+	}
+	backupOpenPicker = func() (string, error) {
+		return wailsApp.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
+			Title:                "Import KeyRoute backup",
+			CanChooseFiles:       true,
+			CanChooseDirectories: false,
+			Filters: []application.FileFilter{
+				{DisplayName: "KeyRoute Backup", Pattern: "*.krbak"},
+			},
+		}).PromptForSingleSelection()
 	}
 
 	if err := wailsApp.Run(); err != nil {

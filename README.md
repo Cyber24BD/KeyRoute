@@ -60,6 +60,7 @@ KeyRoute sits between your agents and your providers:
 | **OpenCode wizard** | Creates per-project `opencode.json` files pointing at KeyRoute, with local API keys and per-project usage attribution. |
 | **Usage analytics** | Lifetime and per-provider/per-model tokens (input, output, cache, reasoning), message counts, tool calls, estimated cost, cache savings, and provider value comparison. |
 | **Request logs** | Every request with its routing attempts, selected model, status, timing and failure reason. |
+| **Encrypted backup & restore** | Export selected data — including provider and local API keys — to a password-protected `.krbak` file (Argon2id + AES-256-GCM). Import decrypts, shows a full dry-run preview with duplicate detection, then applies atomically without overwriting existing data or settings. |
 | **Privacy** | Everything runs locally. No accounts, no cloud backend, no telemetry. |
 
 ---
@@ -188,6 +189,18 @@ go test ./internal/... ./cmd/...
 4. **Pick a model for your agent** — either `auto` or a specific model ID from `GET /v1/models`.
 5. **Create local API keys** (optional but recommended) — OpenCode screen → create a `kr_local_…` key per project for authentication and per-project usage attribution. If no keys exist, the local endpoint accepts requests without auth (still reachable only from your machine).
 6. **Point your agent at KeyRoute** — base URL `http://127.0.0.1:11435/v1`, model `auto` (or an explicit model ID), API key = your local KeyRoute key.
+7. **Back up or restore** — Settings → *Backup & restore* exports your setup to an encrypted `.krbak` file and restores from one with a dry-run preview.
+
+### Backup & restore
+
+- **Export** — choose any combination of providers, models, provider credits, local API keys, projects, settings, usage history, request logs, routing attempts and notifications (all selected by default; dependent sections are enforced). Provider API keys and `kr_local_…` keys are included **inside the encrypted payload** when their sections are selected.
+- **Password** — required on export and import, minimum 12 characters with a strength meter. The file is sealed with Argon2id (256 MiB, 3 iterations, 4 lanes) and AES-256-GCM using a random salt and nonce per file. There is **no password recovery**: a lost password means the backup cannot be restored. Wrong password or corruption produces the same generic error.
+- **Import preview** — decrypting a file never touches the database. KeyRoute first shows per-section counts, skipped duplicates/unavailable items, warnings and a model placement choice (append new models after existing ones by default, or place them at the top). Nothing is written until you confirm.
+- **Duplicate handling** — duplicates are soft warnings and are skipped, never overwriting existing data: providers match by API key value (fallback name + base URL + protocol), models by provider + upstream model ID, local API keys by key value, projects by normalized folder path, credits by provider + amount + currency + note + timestamp, usage/logs by `request_id`, attempts by request + attempt index, notifications by timestamp + kind + title + message. Child records of a skipped provider attach to the existing provider.
+- **Settings** — exported for reference when selected, but **never applied** on import, so the current machine's port, theme and auto mode stay intact.
+- **Atomic apply** — confirmed imports run in a single transaction, store imported secrets with new key references, clean up secrets if the transaction fails, keep new models in the chosen routing position, prune request logs to the newest 500 entries and remove orphaned routing attempts.
+
+> Treat `.krbak` files like passwords: they contain your provider and local API keys. Store them somewhere safe and use a unique, strong passphrase. No encryption is literally unbreakable, so keep the file offline when you can.
 
 ---
 
@@ -294,6 +307,10 @@ Inside the data directory:
 - If the keychain is unavailable, KeyRoute falls back to `secrets.fallback` in the data directory. The UI warns you when the fallback is in use.
 - Keys are masked in the UI and never written to logs.
 
+### Encrypted backups
+
+Exports are written as `.krbak` files using `keyroute-backup` format v1: a `KRBK1` magic header with a JSON header (Argon2id parameters, random salt, GCM nonce) followed by AES-256-GCM ciphertext, with the header authenticated as additional data. The file is written atomically with `0600` permissions. Exported provider and local API keys are always inside the encrypted payload — they are never stored in plaintext in the backup. Import previews are held only in memory for up to 10 minutes and discarded on cancel, timeout or after apply.
+
 ### Keeping data out of git
 
 This repository's [`.gitignore`](.gitignore) excludes:
@@ -324,9 +341,11 @@ keyroute/
 ├── main.go                   # Wails v3 desktop entry point (embeds frontend/dist)
 ├── appservice.go             # UI ↔ backend service bindings
 ├── appservice_opencode.go    # OpenCode project wizard backend
+├── appservice_backup.go      # Encrypted backup/restore backend
 ├── cmd/keyserver/            # Headless local API server
 ├── internal/
 │   ├── app/                  # Runtime wiring + platform data paths
+│   ├── backup/               # .krbak format, Argon2id/AES-GCM crypto, export/import planner
 │   ├── discovery/            # Capability heuristics + model catalog
 │   ├── network/              # Connectivity monitor
 │   ├── opencode/             # opencode.json generation/merging

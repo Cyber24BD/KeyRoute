@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"keyroute/internal/backup"
 	"keyroute/internal/network"
 	"keyroute/internal/providers"
 	"keyroute/internal/secrets"
@@ -31,6 +32,7 @@ type Runtime struct {
 	Store     *store.Store
 	Secrets   *secrets.Manager
 	Providers *providers.Manager
+	Backup    *backup.Manager
 	Network   *network.Monitor
 	Server    *server.Server
 }
@@ -62,6 +64,7 @@ func Start(cfg Config) (*Runtime, error) {
 
 	secretMgr := secrets.NewManager(paths.Fallback)
 	providerMgr := providers.NewManager(st, secretMgr)
+	backupMgr := backup.NewManager(st, secretMgr, Version)
 
 	// Background connectivity monitor: probes every 5 seconds so requests that
 	// fail with network errors can wait for connectivity to return.
@@ -69,13 +72,13 @@ func Start(cfg Config) (*Runtime, error) {
 	monitor.Start(context.Background())
 
 	srv := server.New(server.Options{
-		Host:     "127.0.0.1",
-		Port:     port,
-		Store:    st,
-		Keys:     providerMgr,
-		Version:  Version,
-		Started:  time.Now(),
-		Network:  monitor,
+		Host:    "127.0.0.1",
+		Port:    port,
+		Store:   st,
+		Keys:    providerMgr,
+		Version: Version,
+		Started: time.Now(),
+		Network: monitor,
 	})
 
 	return &Runtime{
@@ -83,6 +86,7 @@ func Start(cfg Config) (*Runtime, error) {
 		Store:     st,
 		Secrets:   secretMgr,
 		Providers: providerMgr,
+		Backup:    backupMgr,
 		Network:   monitor,
 		Server:    srv,
 	}, nil

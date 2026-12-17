@@ -3,6 +3,7 @@
   import * as AppService from "../../../bindings/keyroute/appservice";
   import type { Status } from "../../../bindings/keyroute/models";
   import PageHeader from "../components/PageHeader.svelte";
+  import BackupRestore from "../components/BackupRestore.svelte";
   import {
     Server, Save, Database, ShieldCheck, ShieldAlert, FolderOpen, Route, Zap, Info, Clock,
   } from "lucide-svelte";
@@ -116,6 +117,8 @@
         </div>
       </section>
     </div>
+
+    <BackupRestore />
 
     <section class="card p-6">
       <div class="flex items-start gap-3">

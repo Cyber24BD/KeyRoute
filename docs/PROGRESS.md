@@ -1,7 +1,7 @@
 # Progress Tracker
 
 Project: **KeyRoute — Local API Key & Response Manager**
-Last updated: 2026-12-16
+Last updated: 2026-12-17
 
 ---
 
@@ -91,6 +91,19 @@ Last updated: 2026-12-16
 - [x] README + user guide (README.md)
 - [ ] Release checklist
 
+### M7 — Encrypted backup & restore
+- [x] Versioned `.krbak` container (`KRBK1`, JSON header authenticated as GCM AAD)
+- [x] Argon2id (256 MiB, t=3, p=4) + AES-256-GCM with per-file random salt/nonce
+- [x] Password policy: minimum 12 characters, strength meter, confirmation, unrecoverable-password warning
+- [x] Selectable export sections (all on by default) with dependency checks
+- [x] Include provider API keys and local `kr_local_` keys inside the encrypted payload
+- [x] Native save/open file dialogs and atomic `0600` file writes
+- [x] Dry-run import preview with short-lived in-memory token (no DB/keychain writes)
+- [x] Duplicate detection/skipping by stable identities (API key value, provider + upstream model ID, folder path, request IDs, …)
+- [x] Import section toggles, model placement choice (append default / top), settings never overwritten
+- [x] Transactional apply with secret creation + rollback cleanup, model reorder, log pruning
+- [x] Backend + frontend wiring (Settings → Backup & restore) and unit tests (crypto, tamper/wrong password, dedupe/idempotency, rollback, preview lifecycle)
+
 ---
 
 ## Decisions Log
@@ -113,9 +126,12 @@ Last updated: 2026-12-16
 | 2026-12-16 | Built-in catalog (models.dev) + manual overrides for pricing/capabilities | User choice |
 | 2026-12-16 | Packaging: portable Windows `.exe` + Linux `.deb` | User choice |
 | 2026-12-16 | Git initialised with planning commit; `opencode.json` ignored | User choice + keep secrets out of git |
+| 2026-12-17 | Encrypted backups: Argon2id + AES-256-GCM in `.krbak` container, min-12 password with strength meter | Strong password-protected export/import including secrets |
+| 2026-12-17 | Import matches providers by API key value, models by provider + upstream model ID; duplicates skipped with warning | Stable identity, never overwrite existing data |
+| 2026-12-17 | Import requires dry-run preview + confirm; settings exported but not applied; new models append by default (or top) | User choice; safe and predictable restores |
 
 ---
 
 ## Next Action
 
-Start **M1 — Project skeleton**: initialise Go module, Wails v3 app, Svelte frontend, and local HTTP server with `/health` and `/v1/models`.
+Encrypted backup & restore is implemented end-to-end. Remaining release work: Linux `.deb` build (CI/WSL) and the release checklist.
