@@ -32,6 +32,31 @@ func TestClassifyFailureQuotaVsRateLimit(t *testing.T) {
 	}
 }
 
+func TestDiscoverySupportedParametersDoNotDisableTools(t *testing.T) {
+	// Incomplete supported_parameters (no "tools") must not mark a chat model
+	// as unable to call tools; explicit tools/reasoning signals still apply.
+	body := []byte(`{"data":[
+		{"id":"deepseek-v4.1-flash-1214","supported_parameters":["temperature","max_tokens"]},
+		{"id":"minimax-m4","supported_parameters":["tools","reasoning"]}
+	]}`)
+	models, err := parseModelList(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 {
+		t.Fatalf("models = %d, want 2", len(models))
+	}
+	if models[0].Metadata.Tools != nil {
+		t.Fatalf("absent tools signal should leave Tools unset, got %v", *models[0].Metadata.Tools)
+	}
+	if models[1].Metadata.Tools == nil || !*models[1].Metadata.Tools {
+		t.Fatal("explicit tools signal should set Tools=true")
+	}
+	if models[1].Metadata.Thinking == nil || !*models[1].Metadata.Thinking {
+		t.Fatal("explicit reasoning signal should set Thinking=true")
+	}
+}
+
 func TestRetryAfterHeaderParsing(t *testing.T) {
 	cases := map[string]time.Duration{
 		"12":      12 * time.Second,

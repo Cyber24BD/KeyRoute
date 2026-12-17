@@ -145,6 +145,10 @@ func normalizeEntries(entries []modelEntry) []DiscoveredModel {
 			}
 		}
 		if len(e.SupportedParameters) > 0 {
+			// Gateways often publish an incomplete supported_parameters list, so
+			// only honour positive capability signals here. Absence of "tools"
+			// is not proof that a chat model cannot call tools; the heuristic
+			// default stands unless explicit metadata says otherwise.
 			hasTools := false
 			hasReasoning := false
 			for _, p := range e.SupportedParameters {
@@ -155,8 +159,10 @@ func normalizeEntries(entries []modelEntry) []DiscoveredModel {
 					hasReasoning = true
 				}
 			}
-			t := hasTools
-			meta.Tools = &t
+			if hasTools {
+				t := true
+				meta.Tools = &t
+			}
 			if hasReasoning {
 				r := true
 				meta.Thinking = &r

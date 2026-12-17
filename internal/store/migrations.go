@@ -252,6 +252,24 @@ ALTER TABLE request_logs ADD COLUMN api_key_id INTEGER;
 ALTER TABLE request_logs ADD COLUMN api_key_name TEXT NOT NULL DEFAULT '';
 `,
 	},
+	{
+		version: 9,
+		name:    "repair false-negative tool capability detection",
+		sql: `
+UPDATE models SET supports_tools = 1
+WHERE supports_tools = 0
+	AND metadata_source = 'provider_metadata'
+	AND LOWER(upstream_model_id) NOT LIKE '%embed%'
+	AND LOWER(upstream_model_id) NOT LIKE '%rerank%'
+	AND LOWER(upstream_model_id) NOT LIKE '%whisper%'
+	AND LOWER(upstream_model_id) NOT LIKE '%tts-%'
+	AND LOWER(upstream_model_id) NOT LIKE '%dall-e%'
+	AND LOWER(upstream_model_id) NOT LIKE '%image%'
+	AND LOWER(upstream_model_id) NOT LIKE '%moderation%'
+	AND LOWER(upstream_model_id) NOT LIKE '%transcribe%'
+	AND LOWER(upstream_model_id) NOT LIKE '%audio%';
+`,
+	},
 }
 
 // Migrate applies any pending migrations tracked via PRAGMA user_version.

@@ -27,8 +27,43 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("schema version: %v", err)
 	}
-	if v != 8 {
-		t.Fatalf("schema version = %d, want 8", v)
+	if v != 9 {
+		t.Fatalf("schema version = %d, want 9", v)
+	}
+}
+
+func TestMigrationRepairsFalseNegativeToolsFlag(t *testing.T) {
+	st := openTestStore(t)
+	p := &Provider{Name: "P", BaseURL: "http://x/v1", Enabled: true}
+	if err := st.CreateProvider(p); err != nil {
+		t.Fatal(err)
+	}
+	chat := &Model{ProviderID: p.ID, UpstreamModelID: "deepseek-v4.1-flash-1214", Enabled: true, MetadataSource: "provider_metadata"}
+	embed := &Model{ProviderID: p.ID, UpstreamModelID: "some-embed-model", Enabled: true, MetadataSource: "provider_metadata"}
+	if err := st.CreateModel(chat); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateModel(embed); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate rows written before the detection fix, then roll schema version
+	// back so migration 9 re-runs.
+	if _, err := st.DB().Exec(`UPDATE models SET supports_tools = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`PRAGMA user_version = 8`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	gotChat, _ := st.GetModel(chat.ID)
+	gotEmbed, _ := st.GetModel(embed.ID)
+	if !gotChat.SupportsTools {
+		t.Fatal("chat model's tools flag was not repaired")
+	}
+	if gotEmbed.SupportsTools {
+		t.Fatal("embedding model should keep tools disabled")
 	}
 }
 
