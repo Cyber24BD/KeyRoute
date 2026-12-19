@@ -9,6 +9,8 @@
   import { errorMessage, formatCompact, formatCost, formatDate, formatNumber } from "../format";
   import { toasts } from "../toast.svelte";
 
+  let { bare = false }: { bare?: boolean } = $props();
+
   let status = $state<SyncStatus | null>(null);
   let loading = $state(true);
   let busy = $state(false);
@@ -257,20 +259,8 @@
 </script>
 
 <section class="card p-6">
-  <div class="flex flex-wrap items-start justify-between gap-3">
-    <div class="flex items-start gap-3">
-      <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl {status?.configured ? 'bg-oksoft text-ok' : 'bg-accentsoft text-accent'}">
-        {#if status?.configured}<Cloud size={17} />{:else}<CloudOff size={17} />{/if}
-      </div>
-      <div>
-        <h2 class="text-sm font-semibold tracking-[-0.01em]">Supabase cloud sync</h2>
-        <p class="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted">
-          Sync providers, API keys, models, projects, settings, notifications and token usage across your PCs.
-          API keys are encrypted with your sync passphrase before upload; only ciphertext reaches Supabase.
-        </p>
-      </div>
-    </div>
-    <div class="flex flex-wrap items-center gap-2">
+  {#if bare}
+    <div class="flex flex-wrap items-center justify-end gap-2">
       <button class="btn-secondary !h-9 text-xs" onclick={toggleSetup}>
         <Code2 size={14} /> {showSetup ? "Hide setup SQL" : "Supabase setup SQL"}
       </button>
@@ -280,7 +270,32 @@
         <span class="chip-neutral">not connected</span>
       {/if}
     </div>
-  </div>
+  {:else}
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="flex items-start gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl {status?.configured ? 'bg-oksoft text-ok' : 'bg-accentsoft text-accent'}">
+          {#if status?.configured}<Cloud size={17} />{:else}<CloudOff size={17} />{/if}
+        </div>
+        <div>
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Supabase cloud sync</h2>
+          <p class="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted">
+            Sync providers, API keys, models, projects, settings, notifications and token usage across your PCs.
+            API keys are encrypted with your sync passphrase before upload; only ciphertext reaches Supabase.
+          </p>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button class="btn-secondary !h-9 text-xs" onclick={toggleSetup}>
+          <Code2 size={14} /> {showSetup ? "Hide setup SQL" : "Supabase setup SQL"}
+        </button>
+        {#if status?.configured}
+          <span class="chip-ok"><CircleDot size={11} /> connected</span>
+        {:else}
+          <span class="chip-neutral">not connected</span>
+        {/if}
+      </div>
+    </div>
+  {/if}
 
   {#if showSetup}
     <div class="mt-4 rounded-xl border border-line bg-surface2/50 p-4">

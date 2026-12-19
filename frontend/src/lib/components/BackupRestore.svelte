@@ -42,6 +42,8 @@
     selectedExportCount,
   } from "../backup";
 
+  let { bare = false }: { bare?: boolean } = $props();
+
   // ---------------------------------------------------------------------------
   // Export
   // ---------------------------------------------------------------------------
@@ -203,19 +205,21 @@
 </script>
 
 <section class="card p-6">
-  <div class="flex items-start gap-3">
-    <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violetsoft text-violet">
-      <ArchiveRestore size={17} />
+  {#if !bare}
+    <div class="flex items-start gap-3">
+      <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violetsoft text-violet">
+        <ArchiveRestore size={17} />
+      </div>
+      <div>
+        <h2 class="text-sm font-semibold tracking-[-0.01em]">Backup &amp; restore</h2>
+        <p class="mt-0.5 text-xs leading-relaxed text-muted">
+          Export your KeyRoute setup to one strongly encrypted file, or restore from a backup with a dry-run preview before anything is written.
+        </p>
+      </div>
     </div>
-    <div>
-      <h2 class="text-sm font-semibold tracking-[-0.01em]">Backup &amp; restore</h2>
-      <p class="mt-0.5 text-xs leading-relaxed text-muted">
-        Export your KeyRoute setup to one strongly encrypted file, or restore from a backup with a dry-run preview before anything is written.
-      </p>
-    </div>
-  </div>
+  {/if}
 
-  <div class="mt-5 grid gap-5 lg:grid-cols-2">
+  <div class="grid gap-5 lg:grid-cols-2 {bare ? '' : 'mt-5'}">
     <!-- Export -->
     <form
       class="flex flex-col rounded-[10px] border border-line bg-surface2/30 p-4"

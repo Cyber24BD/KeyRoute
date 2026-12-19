@@ -11,6 +11,8 @@
   import { errorMessage, formatNumber } from "../format";
   import { toasts } from "../toast.svelte";
 
+  let { bare = false }: { bare?: boolean } = $props();
+
   type SectionKey = keyof CleanupSelection;
 
   const SECTION_DEFS: {
@@ -177,23 +179,31 @@
 </script>
 
 <section class="card p-6">
-  <div class="flex flex-wrap items-start justify-between gap-3">
-    <div class="flex items-start gap-3">
-      <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-badsoft text-bad">
-        <Eraser size={17} />
-      </div>
-      <div>
-        <h2 class="text-sm font-semibold tracking-[-0.01em]">Cleaning &amp; reset</h2>
-        <p class="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted">
-          Delete selected data sections, wipe all app data, reset settings or factory-reset this PC.
-          Deletions remove API keys from the OS keychain and, when cloud sync is connected, are queued to remove the same records on your other PCs.
-        </p>
-      </div>
+  {#if bare}
+    <div class="flex justify-end">
+      <button class="btn-secondary !h-9 text-xs" onclick={load} disabled={loading || busy}>
+        <RefreshCw size={14} class={loading ? "animate-spin" : ""} /> Refresh
+      </button>
     </div>
-    <button class="btn-secondary !h-9 text-xs" onclick={load} disabled={loading || busy}>
-      <RefreshCw size={14} class={loading ? "animate-spin" : ""} /> Refresh
-    </button>
-  </div>
+  {:else}
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div class="flex items-start gap-3">
+        <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-badsoft text-bad">
+          <Eraser size={17} />
+        </div>
+        <div>
+          <h2 class="text-sm font-semibold tracking-[-0.01em]">Cleaning &amp; reset</h2>
+          <p class="mt-0.5 max-w-2xl text-xs leading-relaxed text-muted">
+            Delete selected data sections, wipe all app data, reset settings or factory-reset this PC.
+            Deletions remove API keys from the OS keychain and, when cloud sync is connected, are queued to remove the same records on your other PCs.
+          </p>
+        </div>
+      </div>
+      <button class="btn-secondary !h-9 text-xs" onclick={load} disabled={loading || busy}>
+        <RefreshCw size={14} class={loading ? "animate-spin" : ""} /> Refresh
+      </button>
+    </div>
+  {/if}
 
   {#if loading && !preview}
     <div class="mt-4 text-xs text-muted">Loading data summary…</div>
