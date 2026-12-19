@@ -5,6 +5,8 @@ package opencode
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,10 +39,10 @@ type ModelRef struct {
 
 // ConfigInput drives config generation.
 type ConfigInput struct {
-	BaseURL    string // e.g. http://127.0.0.1:11435/v1
-	APIKey     string
-	Default    string // local model id used for top-level "model"
-	Models     []ModelRef
+	BaseURL string // e.g. http://127.0.0.1:11435/v1
+	APIKey  string
+	Default string // local model id used for top-level "model"
+	Models  []ModelRef
 	// Existing is the parsed contents of an existing opencode.json, if any.
 	Existing map[string]any
 }
@@ -107,6 +109,23 @@ func BuildRefs(selection []string, all []store.Model) []ModelRef {
 	return refs
 }
 
+// EffectiveDefault resolves the requested default against the available
+// model refs, matching Build's fallback order: chosen model, first model, auto.
+func EffectiveDefault(requested string, refs []ModelRef) string {
+	requested = strings.TrimSpace(requested)
+	if requested != "" {
+		for _, r := range refs {
+			if r.LocalID == requested {
+				return r.LocalID
+			}
+		}
+	}
+	if len(refs) > 0 {
+		return refs[0].LocalID
+	}
+	return AutoModelID
+}
+
 // Build merges the KeyRoute provider into the OpenCode config map and returns
 // the config plus the default model reference ("keyroute/<default>").
 func Build(in ConfigInput) (map[string]any, string) {
@@ -120,25 +139,11 @@ func Build(in ConfigInput) (map[string]any, string) {
 		cfg["$schema"] = SchemaURL
 	}
 
-	// Default model: chosen local id, fallback to auto, fallback to first model.
-	defaultLocal := strings.TrimSpace(in.Default)
-	found := false
-	if defaultLocal != "" {
-		for _, r := range in.Models {
-			if r.LocalID == defaultLocal {
-				found = true
-				break
-			}
-		}
+	// Default model: chosen local id, fallback to first model, fallback to auto.
+	if len(in.Models) == 0 {
+		in.Models = append(in.Models, ModelRef{LocalID: AutoModelID, UpstreamID: AutoModelID, DisplayName: "Auto (KeyRoute fallback)"})
 	}
-	if !found {
-		if len(in.Models) > 0 {
-			defaultLocal = in.Models[0].LocalID
-		} else {
-			defaultLocal = AutoModelID
-			in.Models = append(in.Models, ModelRef{LocalID: AutoModelID, UpstreamID: AutoModelID, DisplayName: "Auto (KeyRoute fallback)"})
-		}
-	}
+	defaultLocal := EffectiveDefault(in.Default, in.Models)
 
 	models := map[string]any{}
 	for _, r := range in.Models {
@@ -178,14 +183,67 @@ func Build(in ConfigInput) (map[string]any, string) {
 	return cfg, cfg["model"].(string)
 }
 
+// NormalizeFolder cleans a user-supplied project folder path. It trims
+// surrounding whitespace/quotes, expands a leading ~, accepts file:// URIs and
+// cleans separators so paths pasted by hand match paths from the picker.
+func NormalizeFolder(folder string) string {
+	folder = strings.TrimSpace(folder)
+	if len(folder) >= 2 {
+		if (folder[0] == '"' && folder[len(folder)-1] == '"') ||
+			(folder[0] == '\'' && folder[len(folder)-1] == '\'') {
+			folder = strings.TrimSpace(folder[1 : len(folder)-1])
+		}
+	}
+	if strings.HasPrefix(folder, "file://") {
+		if u, err := url.Parse(folder); err == nil && u.Path != "" {
+			if u.Host != "" && u.Host != "localhost" {
+				folder = "//" + u.Host + u.Path
+			} else {
+				folder = u.Path
+			}
+		}
+	}
+	if folder == "~" || strings.HasPrefix(folder, "~/") || strings.HasPrefix(folder, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if folder == "~" {
+				folder = home
+			} else {
+				folder = filepath.Join(home, folder[2:])
+			}
+		}
+	}
+	if folder == "" {
+		return ""
+	}
+	return filepath.Clean(folder)
+}
+
+// ValidateFolder normalizes folder and verifies that it exists and is a
+// directory, returning a precise error message.
+func ValidateFolder(folder string) (string, error) {
+	folder = NormalizeFolder(folder)
+	if folder == "" {
+		return "", errors.New("project folder is required")
+	}
+	st, err := os.Stat(folder)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("project folder does not exist: %s", folder)
+		}
+		return "", fmt.Errorf("cannot access project folder %s: %w", folder, err)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("project path is not a folder: %s", folder)
+	}
+	return folder, nil
+}
+
 // WriteFile writes the config to <folder>/opencode.json. If an existing file
 // is not valid JSON it is backed up first. Returns the backup path (if any).
 func WriteFile(folder string, cfg map[string]any) (string, error) {
-	if strings.TrimSpace(folder) == "" {
-		return "", errors.New("project folder is required")
-	}
-	if st, err := os.Stat(folder); err != nil || !st.IsDir() {
-		return "", errors.New("project folder does not exist")
+	folder, err := ValidateFolder(folder)
+	if err != nil {
+		return "", err
 	}
 	path := filepath.Join(folder, ConfigFileName)
 	if data, err := os.ReadFile(path); err == nil {
@@ -211,6 +269,10 @@ func WriteFile(folder string, cfg map[string]any) (string, error) {
 
 // ReadExisting parses an existing opencode.json in folder if present and valid.
 func ReadExisting(folder string) map[string]any {
+	folder = NormalizeFolder(folder)
+	if folder == "" {
+		return nil
+	}
 	path := filepath.Join(folder, ConfigFileName)
 	data, err := os.ReadFile(path)
 	if err != nil {

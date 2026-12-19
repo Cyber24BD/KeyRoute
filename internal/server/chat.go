@@ -60,6 +60,13 @@ func isAutoModel(model string) bool {
 	return model == "" || strings.EqualFold(model, "auto")
 }
 
+func (s *Server) attachRequestKey(r *http.Request, req *chatRequest) {
+	if key := apiKeyFromContext(r.Context()); key != nil {
+		req.apiKeyID = key.ID
+		req.apiKeyName = key.Name
+	}
+}
+
 // notifyDedup prevents repeated identical alerts from spamming the list.
 type notifyDedup struct {
 	mu   sync.Mutex
@@ -107,42 +114,57 @@ type callOutcome struct {
 }
 
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	requestID := newRequestID()
+	started := time.Now()
+	endpoint := "/v1/chat/completions"
+
 	req, err := decodeChatRequest(r)
 	if err != nil {
+		failReq := &chatRequest{}
+		s.attachRequestKey(r, failReq)
+		if ctxErr := r.Context().Err(); ctxErr != nil {
+			s.recordFailure(failReq, requestID, endpoint, 0, time.Since(started), 499, providers.NewCanceledError(ctxErr))
+			return
+		}
+		s.recordFailure(failReq, requestID, endpoint, 0, time.Since(started), http.StatusBadRequest, err)
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
+	s.attachRequestKey(r, req)
 	if msgs, ok := req.raw["messages"].([]any); ok && len(msgs) == 0 {
-		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "messages must not be empty")
+		err := errors.New("messages must not be empty")
+		s.recordFailure(req, requestID, endpoint, 0, time.Since(started), http.StatusBadRequest, err)
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 
 	candidates, err := s.resolveCandidates(req)
 	if err != nil {
+		s.recordFailure(req, requestID, endpoint, 0, time.Since(started), http.StatusBadRequest, err)
 		writeOpenAIError(w, http.StatusBadRequest, "model_not_found", err.Error())
 		return
 	}
 	if len(candidates) == 0 {
-		writeOpenAIError(w, http.StatusBadRequest, "model_not_found",
-			"no enabled model can serve this request (check providers, enabled models, and capability filters)")
+		err := errors.New("no enabled model can serve this request (check providers, enabled models, and capability filters)")
+		s.recordFailure(req, requestID, endpoint, 0, time.Since(started), http.StatusBadRequest, err)
+		writeOpenAIError(w, http.StatusBadRequest, "model_not_found", err.Error())
 		return
 	}
-	if key := apiKeyFromContext(r.Context()); key != nil {
-		req.apiKeyID = key.ID
-		req.apiKeyName = key.Name
-	}
-
-	requestID := newRequestID()
-	started := time.Now()
-	endpoint := "/v1/chat/completions"
 	policy := s.policy()
 
 	var lastErr error
 	var lastStatus int
 	attemptIndex := 0
 	attemptTotal := 0
+	aborted := false
 
 	for _, cand := range candidates {
+		if r.Context().Err() != nil {
+			lastErr = providers.NewCanceledError(r.Context().Err())
+			lastStatus = 499
+			aborted = true
+			break
+		}
 		pinSameModel := cand.Model.ManualRetry || cand.Provider.ManualRetry
 		apiKey, keyErr := s.resolveKey(cand.Provider)
 		if keyErr != nil {
@@ -172,8 +194,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 				handle, streamErr := providers.StartChatStreamTimeout(r.Context(), target, req.raw, policy.AttemptTimeout)
 				if streamErr == nil {
 					attemptIndex++
-					s.recordAttempt(requestID, attemptIndex, cand, "success", http.StatusOK, "", "", "success", 0, time.Since(attemptStart))
-					s.finishStream(w, r, req, cand, handle, requestID, endpoint, attemptIndex, started)
+					streamErrText := s.finishStream(w, r, req, cand, handle, requestID, endpoint, attemptIndex, started)
+					if streamErrText == "" {
+						s.recordAttempt(requestID, attemptIndex, cand, "success", http.StatusOK, "", "", "success", 0, time.Since(attemptStart))
+					} else if r.Context().Err() != nil {
+						s.recordAttempt(requestID, attemptIndex, cand, "error", 499, string(providers.ErrCanceled), streamErrText, "aborted", 0, time.Since(attemptStart))
+					} else {
+						s.recordAttempt(requestID, attemptIndex, cand, "error", http.StatusBadGateway, "stream", streamErrText, "stream_error", 0, time.Since(attemptStart))
+					}
 					return
 				}
 				callErr = streamErr
@@ -182,7 +210,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 				if chatErr == nil {
 					attemptIndex++
 					s.recordAttempt(requestID, attemptIndex, cand, "success", res.HTTPStatus, "", "", "success", 0, time.Since(attemptStart))
-					s.recordSuccess(req, cand, res.Usage, usage.CountResponseToolCalls(res.Body), requestID, endpoint, attemptIndex, time.Since(started), false)
+					s.recordSuccess(req, cand, res.Usage, usage.CountResponseToolCalls(res.Body), requestID, endpoint, attemptIndex, time.Since(started), "")
 					w.Header().Set("Content-Type", "application/json")
 					w.Header().Set("X-KeyRoute-Request-Id", requestID)
 					w.Header().Set("X-KeyRoute-Model", cand.Model.UpstreamModelID)
@@ -205,8 +233,15 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			if decision.AutoDisable {
 				act = "auto_disable"
 			}
+			if decision.Action == router.ActionAbort {
+				lastStatus = 499
+			}
 			s.recordAttempt(requestID, attemptIndex, cand, "error", lastStatus, errorKind(callErr), callErr.Error(), act, decision.Wait.Milliseconds(), time.Since(attemptStart))
 
+			if decision.Action == router.ActionAbort {
+				aborted = true
+				break
+			}
 			if decision.Action == router.ActionFallback {
 				if decision.AutoDisable {
 					s.autoDisableModel(cand, callErr)
@@ -222,8 +257,14 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			if decision.Action == router.ActionWaitNetwork {
 				counts.TransientRetries++
 				if err := s.waitForNetwork(r.Context(), requestID); err != nil {
-					lastErr = err
-					lastStatus = http.StatusBadGateway
+					if r.Context().Err() != nil {
+						lastErr = providers.NewCanceledError(err)
+						lastStatus = 499
+						aborted = true
+					} else {
+						lastErr = err
+						lastStatus = http.StatusBadGateway
+					}
 					break
 				}
 				continue
@@ -242,20 +283,26 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if aborted {
+			break
+		}
 		if pinSameModel {
 			break
 		}
 	}
 
-	// Every candidate failed.
-	msg := "all candidates failed"
-	if lastErr != nil {
-		msg = "all candidates failed; last error: " + lastErr.Error()
-	}
+	// Every candidate failed (or the caller cancelled the request).
 	if lastStatus == 0 {
 		lastStatus = http.StatusBadGateway
 	}
 	s.recordFailure(req, requestID, endpoint, attemptTotal, time.Since(started), lastStatus, lastErr)
+	if aborted || r.Context().Err() != nil {
+		return
+	}
+	msg := "all candidates failed"
+	if lastErr != nil {
+		msg = "all candidates failed; last error: " + lastErr.Error()
+	}
 	writeOpenAIError(w, http.StatusBadGateway, "upstream_error", msg)
 }
 
@@ -265,6 +312,8 @@ func actionName(a router.Action) string {
 		return "retry_same"
 	case router.ActionWaitNetwork:
 		return "wait_network"
+	case router.ActionAbort:
+		return "aborted"
 	default:
 		return "fallback"
 	}
@@ -395,7 +444,7 @@ func (s *Server) finishStream(
 	requestID, endpoint string,
 	attempts int,
 	started time.Time,
-) {
+) string {
 	defer handle.Close()
 
 	flusher, _ := w.(http.Flusher)
@@ -407,6 +456,7 @@ func (s *Server) finishStream(
 	w.WriteHeader(http.StatusOK)
 
 	acc := &usage.StreamAccumulator{}
+	writeFailed := false
 	writeSSE := func(payload []byte) bool {
 		if _, err := w.Write([]byte("data: ")); err != nil {
 			return false
@@ -427,30 +477,32 @@ func (s *Server) finishStream(
 		acc.Add(evt)
 		if !writeSSE(evt) {
 			// Client disconnected; stop reading.
+			writeFailed = true
 			break
 		}
 	}
-	if flusher != nil {
+
+	streamErr := ""
+	if err := handle.Err(); err != nil {
+		streamErr = err.Error()
+	}
+	if streamErr == "" && r.Context().Err() != nil {
+		streamErr = r.Context().Err().Error()
+	}
+	if streamErr == "" && writeFailed {
+		streamErr = "client disconnected"
+	}
+	if streamErr == "" && flusher != nil {
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		flusher.Flush()
 	}
 
 	u := acc.Finalize()
-	streamErr := ""
-	aborted := false
-	if err := handle.Err(); err != nil {
-		streamErr = err.Error()
-		aborted = true
-	}
-	if streamErr == "" && r.Context().Err() != nil {
-		streamErr = r.Context().Err().Error()
-		aborted = true
-	}
-	s.recordSuccess(req, cand, u, acc.ToolCalls, requestID, endpoint, attempts, time.Since(started), aborted || streamErr != "")
+	s.recordSuccess(req, cand, u, acc.ToolCalls, requestID, endpoint, attempts, time.Since(started), streamErr)
 	if streamErr != "" {
 		s.logger.Printf("request %s: stream ended early: %s", requestID, streamErr)
 	}
-	_ = streamErr
+	return streamErr
 }
 
 func (s *Server) resolveCandidates(req *chatRequest) ([]router.Candidate, error) {
@@ -525,7 +577,7 @@ func (s *Server) recordSuccess(
 	requestID, endpoint string,
 	attempts int,
 	dur time.Duration,
-	streamInterrupted bool,
+	streamErr string,
 ) {
 	if s.opts.Store == nil {
 		return
@@ -533,7 +585,7 @@ func (s *Server) recordSuccess(
 	cost := usage.Cost(cand.Model, u)
 	savings := usage.CacheSavings(cand.Model, u)
 	status := "success"
-	if streamInterrupted {
+	if streamErr != "" {
 		status = "error"
 	}
 	ev := &store.UsageEvent{
@@ -561,11 +613,11 @@ func (s *Server) recordSuccess(
 		APIKeyName:        req.apiKeyName,
 		DurationMS:        dur.Milliseconds(),
 	}
-	if streamInterrupted {
+	if streamErr != "" {
 		ev.ErrorCode = "stream_interrupted"
-		ev.ErrorMessage = "stream ended before completion"
+		ev.ErrorMessage = streamErr
 		ev.Aborted = true
-		ev.StreamError = "stream ended before completion"
+		ev.StreamError = streamErr
 	}
 	_ = s.opts.Store.InsertUsageEvent(ev)
 }

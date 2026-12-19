@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -85,5 +87,29 @@ func TestRetryAfterHeaderParsing(t *testing.T) {
 	h2.Set("anthropic-ratelimit-tokens-reset", "45")
 	if got := retryAfterFromHeaders(h2); got != 45*time.Second {
 		t.Errorf("anthropic reset parsed to %v", got)
+	}
+}
+
+func TestTransportErrorClassification(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := wrapTransportError(parent, context.Background(), context.Canceled, time.Second)
+	ue, ok := err.(*UpstreamError)
+	if !ok || ue.Kind != ErrCanceled {
+		t.Fatalf("canceled parent classified as %+v", err)
+	}
+
+	attemptCtx, attemptCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer attemptCancel()
+	err = wrapTransportError(context.Background(), attemptCtx, context.DeadlineExceeded, time.Second)
+	ue, ok = err.(*UpstreamError)
+	if !ok || ue.Kind != ErrSlow {
+		t.Fatalf("attempt timeout classified as %+v", err)
+	}
+
+	err = wrapTransportError(context.Background(), context.Background(), errors.New("connection refused"), time.Second)
+	ue, ok = err.(*UpstreamError)
+	if !ok || ue.Kind != ErrNetwork {
+		t.Fatalf("transport error classified as %+v", err)
 	}
 }

@@ -138,3 +138,42 @@ func TestReadExistingAndExtractKey(t *testing.T) {
 		t.Fatalf("extracted key = %q", got)
 	}
 }
+
+func TestEffectiveDefaultMatchesBuildFallback(t *testing.T) {
+	refs := BuildRefs([]string{"3", "auto"}, sampleModels())
+	if got := EffectiveDefault("auto", refs); got != "auto" {
+		t.Fatalf("effective default auto = %q", got)
+	}
+	if got := EffectiveDefault("claude-sonnet-4", refs); got != "claude-sonnet-4" {
+		t.Fatalf("effective default claude = %q", got)
+	}
+	// A stale "auto" not present in the refs resolves to the first model.
+	only := BuildRefs([]string{"3"}, sampleModels())
+	if got := EffectiveDefault("auto", only); got != "claude-sonnet-4" {
+		t.Fatalf("stale auto default = %q, want claude-sonnet-4", got)
+	}
+	cfg, ref := Build(ConfigInput{BaseURL: "http://x/v1", APIKey: "k", Default: "auto", Models: only})
+	if ref != "keyroute/claude-sonnet-4" || cfg["model"] != "keyroute/claude-sonnet-4" {
+		t.Fatalf("build resolved default = %v / %v", ref, cfg["model"])
+	}
+}
+
+func TestNormalizeAndValidateFolder(t *testing.T) {
+	dir := t.TempDir()
+	if got := NormalizeFolder("  \"" + dir + "\"  "); got != dir {
+		t.Fatalf("quoted folder normalized to %q, want %q", got, dir)
+	}
+	if got, err := ValidateFolder("file://" + dir); err != nil || got != dir {
+		t.Fatalf("file URI validated to %q, err=%v", got, err)
+	}
+	if _, err := ValidateFolder(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("missing folder should fail validation")
+	}
+	file := filepath.Join(dir, "file.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateFolder(file); err == nil || !strings.Contains(err.Error(), "not a folder") {
+		t.Fatalf("file path error = %v, want not a folder", err)
+	}
+}

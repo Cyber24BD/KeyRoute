@@ -206,6 +206,10 @@
                               <span class="chip-bad">pinned</span>
                             {:else if a.action === "auto_disable"}
                               <span class="chip-bad">auto-disabled</span>
+                            {:else if a.action === "aborted"}
+                              <span class="chip-bad">aborted</span>
+                            {:else if a.action === "stream_error"}
+                              <span class="chip-bad">stream error</span>
                             {:else if a.action === "fallback"}
                               <span class="chip-neutral">fallback</span>
                             {:else}

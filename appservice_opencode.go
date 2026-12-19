@@ -111,6 +111,10 @@ type OpenCodePreview struct {
 
 // PreviewOpenCodeConfig builds the merged opencode.json preview for a folder.
 func (s *AppService) PreviewOpenCodeConfig(folder string, apiKeyId int64, apiKeyOverride string, defaultModel string, modelIds []string) (OpenCodePreview, error) {
+	folder, err := opencode.ValidateFolder(folder)
+	if err != nil {
+		return OpenCodePreview{}, err
+	}
 	existing := opencode.ReadExisting(folder)
 	models := s.collectModelsForConfig(modelIds)
 	refs := opencode.BuildRefs(modelIds, models)
@@ -183,9 +187,9 @@ type OpenCodeWriteResult struct {
 }
 
 func (s *AppService) WriteOpenCodeProject(name, folder string, apiKeyId int64, createNewKey bool, newKeyName, apiKeyOverride, defaultModel string, modelIds []string) (OpenCodeWriteResult, error) {
-	folder = strings.TrimSpace(folder)
-	if folder == "" {
-		return OpenCodeWriteResult{}, errors.New("project folder is required")
+	folder, err := opencode.ValidateFolder(folder)
+	if err != nil {
+		return OpenCodeWriteResult{}, err
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -231,14 +235,14 @@ func (s *AppService) WriteOpenCodeProject(name, folder string, apiKeyId int64, c
 	if len(refs) == 0 {
 		return OpenCodeWriteResult{}, errors.New("select at least one model")
 	}
-	cfg, defaultRef := opencode.Build(opencode.ConfigInput{
+	effectiveDefault := opencode.EffectiveDefault(defaultModel, refs)
+	cfg, _ := opencode.Build(opencode.ConfigInput{
 		BaseURL:  s.runtime.Server.BaseURL() + "/v1",
 		APIKey:   apiKey,
-		Default:  defaultModel,
+		Default:  effectiveDefault,
 		Models:   refs,
 		Existing: existing,
 	})
-	_ = defaultRef
 	backup, err := opencode.WriteFile(folder, cfg)
 	if err != nil {
 		return OpenCodeWriteResult{}, err
@@ -250,7 +254,7 @@ func (s *AppService) WriteOpenCodeProject(name, folder string, apiKeyId int64, c
 		Name:         name,
 		Folder:       folder,
 		APIKeyID:     apiKeyId,
-		DefaultModel: defaultModel,
+		DefaultModel: effectiveDefault,
 		ModelIDs:     modelIds,
 	}
 	if err := s.runtime.Store.CreateProject(&project); err != nil {
@@ -269,6 +273,11 @@ func (s *AppService) ListProjects() ([]store.Project, error) {
 	if list == nil {
 		list = []store.Project{}
 	}
+	models, _ := s.runtime.Store.ListModels(0)
+	for i := range list {
+		refs := opencode.BuildRefs(list[i].ModelIDs, models)
+		list[i].DefaultModel = opencode.EffectiveDefault(list[i].DefaultModel, refs)
+	}
 	return list, nil
 }
 
@@ -283,7 +292,11 @@ func (s *AppService) RegenerateProject(id int64) (OpenCodeWriteResult, error) {
 	if err != nil {
 		return OpenCodeWriteResult{}, err
 	}
-	existing := opencode.ReadExisting(p.Folder)
+	folder, err := opencode.ValidateFolder(p.Folder)
+	if err != nil {
+		return OpenCodeWriteResult{}, err
+	}
+	existing := opencode.ReadExisting(folder)
 	apiKey := opencode.ExistingKeyRouteAPIKey(existing)
 	if apiKey == "" && p.APIKeyID > 0 {
 		if k, kErr := s.runtime.Store.GetAPIKey(p.APIKeyID); kErr == nil {
@@ -295,22 +308,34 @@ func (s *AppService) RegenerateProject(id int64) (OpenCodeWriteResult, error) {
 	}
 	models := s.collectModelsForConfig(p.ModelIDs)
 	refs := opencode.BuildRefs(p.ModelIDs, models)
+	effectiveDefault := opencode.EffectiveDefault(p.DefaultModel, refs)
 	cfg, _ := opencode.Build(opencode.ConfigInput{
 		BaseURL:  s.runtime.Server.BaseURL() + "/v1",
 		APIKey:   apiKey,
-		Default:  p.DefaultModel,
+		Default:  effectiveDefault,
 		Models:   refs,
 		Existing: existing,
 	})
-	backup, err := opencode.WriteFile(p.Folder, cfg)
+	backup, err := opencode.WriteFile(folder, cfg)
 	if err != nil {
 		return OpenCodeWriteResult{}, err
 	}
-	return OpenCodeWriteResult{Project: p, FilePath: filepath.Join(p.Folder, opencode.ConfigFileName), Backup: backup}, nil
+	if p.Folder != folder || p.DefaultModel != effectiveDefault {
+		p.Folder = folder
+		p.DefaultModel = effectiveDefault
+		if err := s.runtime.Store.UpdateProject(&p); err != nil {
+			return OpenCodeWriteResult{}, err
+		}
+	}
+	return OpenCodeWriteResult{Project: p, FilePath: filepath.Join(folder, opencode.ConfigFileName), Backup: backup}, nil
 }
 
 // OpenProjectFolder reveals the project folder in the OS file manager.
 func (s *AppService) OpenProjectFolder(folder string) error {
+	folder, err := opencode.ValidateFolder(folder)
+	if err != nil {
+		return err
+	}
 	return openFolder(folder)
 }
 

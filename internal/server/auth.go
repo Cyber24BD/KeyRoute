@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -63,6 +64,16 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, ok, msg := s.authenticate(r)
 		if !ok {
+			if r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions" && s.opts.Store != nil {
+				_ = s.opts.Store.InsertUsageEvent(&store.UsageEvent{
+					RequestID:    newRequestID(),
+					Endpoint:     r.URL.Path,
+					Currency:     "USD",
+					Status:       "error",
+					ErrorCode:    fmt.Sprintf("http_%d", http.StatusUnauthorized),
+					ErrorMessage: msg,
+				})
+			}
 			writeOpenAIError(w, http.StatusUnauthorized, "invalid_api_key", msg)
 			return
 		}

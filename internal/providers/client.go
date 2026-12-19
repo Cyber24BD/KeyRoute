@@ -18,6 +18,7 @@ type ErrorKind string
 
 const (
 	ErrNetwork    ErrorKind = "network"
+	ErrCanceled   ErrorKind = "canceled"
 	ErrAuth       ErrorKind = "auth"
 	ErrQuota      ErrorKind = "quota"
 	ErrRateLimit  ErrorKind = "rate_limit"
@@ -191,17 +192,38 @@ func isTimeoutErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
 }
 
-// wrapTransportError classifies a transport error as slow (timeout) or network.
-func wrapTransportError(ctx context.Context, err error, timeout time.Duration, localCancel context.CancelFunc) error {
-	if err != nil && (errors.Is(err, context.DeadlineExceeded) || isTimeoutErr(err)) && ctx.Err() == nil {
+// NewCanceledError classifies a request cancelled by the caller (client
+// disconnect, shutdown, or caller-imposed deadline). Cancellation is not an
+// upstream failure and must not trigger retries, fallback or alerts.
+func NewCanceledError(err error) *UpstreamError {
+	msg := "request canceled"
+	if err != nil {
+		msg = err.Error()
+	}
+	return &UpstreamError{Kind: ErrCanceled, Message: msg}
+}
+
+// wrapTransportError classifies a transport error. Caller cancellation is
+// reported as ErrCanceled; expiry of the local per-attempt budget as ErrSlow;
+// everything else is a network failure.
+func wrapTransportError(parent, attempt context.Context, err error, timeout time.Duration) error {
+	if parent != nil && parent.Err() != nil {
+		return NewCanceledError(parent.Err())
+	}
+	if errors.Is(err, context.Canceled) {
+		return NewCanceledError(err)
+	}
+	if attempt != nil && errors.Is(attempt.Err(), context.DeadlineExceeded) {
 		return NewSlowError(timeout)
 	}
-	if localCancel != nil && ctx.Err() == nil {
-		// The local per-attempt timeout fired while the request context is
-		// still alive: same as a slow model.
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || isTimeoutErr(err)) {
 		return NewSlowError(timeout)
 	}
-	return &UpstreamError{Kind: ErrNetwork, Message: err.Error()}
+	msg := "transport error"
+	if err != nil {
+		msg = err.Error()
+	}
+	return &UpstreamError{Kind: ErrNetwork, Message: msg}
 }
 
 // ChatResult is a non-streaming upstream response in OpenAI format.
@@ -300,12 +322,12 @@ func DoChatNonStreamTimeout(ctx context.Context, target ChatTarget, body map[str
 	defer cancel()
 	protocol := normalizeProtocol(target.Protocol)
 	if protocol == ProtocolAnthropic {
-		return doAnthropicChat(attemptCtx, ctx, target, body, timeout, cancel)
+		return doAnthropicChat(attemptCtx, ctx, target, body, timeout)
 	}
-	return doOpenAIChat(attemptCtx, ctx, target, body, timeout, cancel)
+	return doOpenAIChat(attemptCtx, ctx, target, body, timeout)
 }
 
-func doOpenAIChat(ctx, parent context.Context, target ChatTarget, body map[string]any, timeout time.Duration, cancel context.CancelFunc) (*ChatResult, error) {
+func doOpenAIChat(ctx, parent context.Context, target ChatTarget, body map[string]any, timeout time.Duration) (*ChatResult, error) {
 	forward := shallowCopy(body)
 	forward["model"] = target.UpstreamID
 	delete(forward, "stream")
@@ -329,12 +351,12 @@ func doOpenAIChat(ctx, parent context.Context, target ChatTarget, body map[strin
 
 	resp, err := upstreamHTTPClient.Do(req)
 	if err != nil {
-		return nil, wrapTransportError(parent, err, timeout, cancel)
+		return nil, wrapTransportError(parent, ctx, err, timeout)
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return nil, wrapTransportError(parent, err, timeout, cancel)
+		return nil, wrapTransportError(parent, ctx, err, timeout)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, ClassifyFailure(resp.StatusCode, resp.Header, respBody)
@@ -445,7 +467,7 @@ func shallowCopy(m map[string]any) map[string]any {
 // Anthropic-compatible adapter
 // ---------------------------------------------------------------------------
 
-func doAnthropicChat(ctx, parent context.Context, target ChatTarget, body map[string]any, timeout time.Duration, cancel context.CancelFunc) (*ChatResult, error) {
+func doAnthropicChat(ctx, parent context.Context, target ChatTarget, body map[string]any, timeout time.Duration) (*ChatResult, error) {
 	payload, err := convertOpenAIToAnthropicRequest(target.UpstreamID, body)
 	if err != nil {
 		return nil, err
@@ -464,12 +486,12 @@ func doAnthropicChat(ctx, parent context.Context, target ChatTarget, body map[st
 
 	resp, err := upstreamHTTPClient.Do(req)
 	if err != nil {
-		return nil, wrapTransportError(parent, err, timeout, cancel)
+		return nil, wrapTransportError(parent, ctx, err, timeout)
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return nil, wrapTransportError(parent, err, timeout, cancel)
+		return nil, wrapTransportError(parent, ctx, err, timeout)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, ClassifyFailure(resp.StatusCode, resp.Header, respBody)
@@ -672,7 +694,7 @@ func anthropicImageBlock(url string) map[string]any {
 		}
 	}
 	return map[string]any{
-		"type": "image",
+		"type":   "image",
 		"source": map[string]any{"type": "url", "url": url},
 	}
 }

@@ -4,8 +4,8 @@ import (
 	"embed"
 	"fmt"
 	"log"
-	"os"
 	"os/exec"
+	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -70,12 +70,7 @@ func main() {
 			SetTitle("Select project folder").
 			PromptForSingleSelection()
 	}
-	openFolder = func(folder string) error {
-		if _, err := os.Stat(folder); err != nil {
-			return fmt.Errorf("folder does not exist: %s", folder)
-		}
-		return exec.Command("explorer", folder).Start()
-	}
+	openFolder = openFolderInFileManager
 
 	// Native file pickers for encrypted backup export/import.
 	backupSavePicker = func(defaultName string) (string, error) {
@@ -109,4 +104,22 @@ func main() {
 		}
 	default:
 	}
+}
+
+// openFolderInFileManager reveals a folder using the platform's file manager.
+func openFolderInFileManager(folder string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", folder)
+	case "darwin":
+		cmd = exec.Command("open", folder)
+	default:
+		cmd = exec.Command("xdg-open", folder)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("open folder %s: %w", folder, err)
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

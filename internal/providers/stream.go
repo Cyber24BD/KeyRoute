@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -159,7 +160,7 @@ func startStream(
 	}
 	resp, err := streamHTTPClient.Do(req)
 	if err != nil {
-		return nil, wrapTransportError(parent, err, timeout, cancel)
+		return nil, wrapTransportError(parent, reqCtx, err, timeout)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
@@ -169,6 +170,7 @@ func startStream(
 
 	events := make(chan []byte, 64)
 	upstreamDone := make(chan struct{})
+	handle := &StreamHandle{done: upstreamDone}
 
 	go func() {
 		defer close(upstreamDone)
@@ -214,12 +216,15 @@ func startStream(
 				break
 			}
 		}
-		if failed || emitted {
-			return
-		}
 		if err := scanner.Err(); err != nil {
+			if parent.Err() != nil {
+				handle.setErr(NewCanceledError(parent.Err()))
+			} else if !errors.Is(err, context.Canceled) {
+				handle.setErr(&UpstreamError{Kind: ErrNetwork, Message: err.Error()})
+			}
 			return
 		}
+		_ = failed
 	}()
 
 	// Peek the first event so failures before any output can trigger fallback.
@@ -232,7 +237,7 @@ func startStream(
 		if !ok {
 			<-upstreamDone
 			if parent.Err() != nil {
-				return nil, parent.Err()
+				return nil, NewCanceledError(parent.Err())
 			}
 			return nil, &UpstreamError{Kind: ErrInvalid, Message: "upstream returned an empty stream"}
 		}
@@ -241,25 +246,25 @@ func startStream(
 		// Per-attempt time budget expired before any content: slow model.
 		return nil, NewSlowError(timeout)
 	case <-parent.Done():
-		return nil, parent.Err()
+		return nil, NewCanceledError(parent.Err())
 	}
 
 	out := make(chan []byte, 64)
-	handle := &StreamHandle{Events: out, done: upstreamDone}
+	handle.Events = out
 
 	go func() {
 		defer close(out)
 		select {
 		case out <- first:
 		case <-parent.Done():
-			handle.setErr(parent.Err())
+			handle.setErr(NewCanceledError(parent.Err()))
 			return
 		}
 		for ev := range events {
 			select {
 			case out <- ev:
 			case <-parent.Done():
-				handle.setErr(parent.Err())
+				handle.setErr(NewCanceledError(parent.Err()))
 				return
 			}
 		}

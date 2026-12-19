@@ -211,9 +211,10 @@
   });
 
   let selectedKeys = $derived(Object.entries(wSelected).filter(([, v]) => v).map(([k]) => k));
-  let defaultOptions = $derived.by(() => {
+  function optionsForSelection(selected: Record<string, boolean>) {
     const out: { value: string; label: string }[] = [];
-    for (const sel of selectedKeys) {
+    for (const [sel, on] of Object.entries(selected)) {
+      if (!on) continue;
       if (sel === "auto") {
         out.push({ value: "auto", label: "auto — KeyRoute fallback routing" });
       } else {
@@ -222,16 +223,32 @@
       }
     }
     return out;
-  });
+  }
+  let defaultOptions = $derived(optionsForSelection(wSelected));
+
+  function ensureDefaultValid(selected: Record<string, boolean>) {
+    const opts = optionsForSelection(selected);
+    if (!opts.some((o) => o.value === wDefault)) {
+      wDefault = opts[0]?.value ?? "";
+    }
+  }
 
   function toggleModel(key: string) {
-    wSelected = { ...wSelected, [key]: !wSelected[key] };
-    if (!wSelected[key]) {
-      // Keep default valid when deselecting.
-      if (!defaultOptions.some((o) => o.value === wDefault)) {
-        wDefault = defaultOptions[0]?.value ?? "";
-      }
-    }
+    const next = { ...wSelected, [key]: !wSelected[key] };
+    wSelected = next;
+    ensureDefaultValid(next);
+  }
+
+  function selectVisibleModels() {
+    const next = { ...wSelected };
+    for (const m of filteredModels) next[String(m.id)] = true;
+    wSelected = next;
+    ensureDefaultValid(next);
+  }
+
+  function resetSelection() {
+    wSelected = { auto: true };
+    wDefault = "auto";
   }
 
   function selectedValues(): string[] {
@@ -249,6 +266,7 @@
     }
     previewing = true;
     try {
+      ensureDefaultValid(wSelected);
       const apiKeyOverride = wKeyMode === "manual" ? wManualKey.trim() : "";
       preview = await AppService.PreviewOpenCodeConfig(
         wFolder.trim(),
@@ -461,7 +479,7 @@
             <div>
               <label class="label" for="oc-folder">Project folder</label>
               <div class="flex gap-2">
-                <input id="oc-folder" class="input font-mono !text-[12px]" placeholder="C:\Projects\school-management" bind:value={wFolder} />
+                <input id="oc-folder" class="input font-mono !text-[12px]" placeholder="/home/you/projects/school-management" bind:value={wFolder} />
                 <button class="btn-secondary shrink-0" onclick={pickFolder} disabled={picking}>
                   {#if picking}<LoaderCircle size={15} class="animate-spin" />{:else}<FolderSearch size={15} />{/if} Choose folder
                 </button>
@@ -478,8 +496,8 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="text-[13px] text-muted"><span class="font-medium text-ink">{selectedKeys.length}</span> selected</div>
               <div class="flex items-center gap-1.5">
-                <button class="btn-secondary btn-sm" onclick={() => { for (const m of filteredModels) wSelected[String(m.id)] = true; wSelected = { ...wSelected }; }}>Select visible</button>
-                <button class="btn-secondary btn-sm" onclick={() => { wSelected = { auto: true }; wDefault = "auto"; }}>Reset</button>
+                <button class="btn-secondary btn-sm" onclick={selectVisibleModels}>Select visible</button>
+                <button class="btn-secondary btn-sm" onclick={resetSelection}>Reset</button>
               </div>
             </div>
             <div class="relative">

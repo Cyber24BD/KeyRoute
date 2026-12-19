@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -70,6 +71,19 @@ func TestNextFailureClasses(t *testing.T) {
 		}
 		if c.wantAction == ActionRetrySameModel && (d.Wait > c.maxWait || d.Wait < c.minWait) {
 			t.Errorf("%s: wait = %v, want around %v", c.name, d.Wait, c.maxWait)
+		}
+	}
+}
+
+func TestCanceledFailureAborts(t *testing.T) {
+	p := DefaultPolicy()
+	for _, err := range []error{
+		&providers.UpstreamError{Kind: providers.ErrCanceled, Message: "context canceled"},
+		context.Canceled,
+	} {
+		d := p.NextFailureEx(err, Counts{})
+		if d.Action != ActionAbort || d.Kind != providers.ErrCanceled {
+			t.Fatalf("canceled %v: decision = %+v, want abort", err, d)
 		}
 	}
 }

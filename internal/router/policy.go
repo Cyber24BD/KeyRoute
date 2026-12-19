@@ -74,6 +74,9 @@ const (
 	// ActionWaitNetwork waits for internet connectivity to return, then
 	// retries the same model (no extra wait beyond the network wait).
 	ActionWaitNetwork
+	// ActionAbort stops immediately because the caller cancelled the request.
+	// No retries, fallback or alerts are performed.
+	ActionAbort
 )
 
 // Decision is the outcome of classifying one failed attempt.
@@ -104,6 +107,9 @@ func (p Policy) NextFailure(err error, rateLimitIndex, transientRetries int) Dec
 // NextFailureEx classifies err and decides what the router should do, using
 // the full set of same-model retry counters for this candidate.
 func (p Policy) NextFailureEx(err error, c Counts) Decision {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return Decision{Action: ActionAbort, Kind: providers.ErrCanceled, Reason: "request canceled"}
+	}
 	var ue *providers.UpstreamError
 	if !errors.As(err, &ue) {
 		// Unknown error: treat as transient.
@@ -114,6 +120,9 @@ func (p Policy) NextFailureEx(err error, c Counts) Decision {
 	}
 
 	switch ue.Kind {
+	case providers.ErrCanceled:
+		return Decision{Action: ActionAbort, Kind: ue.Kind, Reason: "request canceled"}
+
 	case providers.ErrRateLimit:
 		schedule := p.RateLimitWaits
 		if len(schedule) == 0 {
